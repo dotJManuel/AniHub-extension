@@ -25,8 +25,8 @@ const handlers = {
   async LOGOUT({ provider }) {
     return auth.logout(provider);
   },
-  async GET_SERVICE_LIST({ service: svc }) {
-    return service.getList(svc);
+  async GET_SERVICE_LIST({ service: svc, status }) {
+    return service.getList(svc, status);
   },
   async GET_DETAIL({ service: svc, type, id }) {
     return service.getDetail({ service: svc, type, id });
@@ -42,6 +42,18 @@ const handlers = {
   },
   async SET_ENTRY({ service: svc, type, id, entry }) {
     return service.setEntry({ service: svc, type, id, entry });
+  },
+  async SEARCH({ service: svc, q, type, page }) {
+    return service.searchPage({ service: svc, q, type, page });
+  },
+  async GET_UNREAD() {
+    return service.getUnreadCount();
+  },
+  async MARK_NOTIFS_READ() {
+    return service.markNotificationsRead();
+  },
+  async GET_USER({ service: svc }) {
+    return service.getUser(svc);
   },
 };
 

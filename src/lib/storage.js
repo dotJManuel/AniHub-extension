@@ -47,6 +47,6 @@ export async function clearProvider(provider) {
   if (provider === 'anilist') {
     await remove(['anilistToken', 'anilistUser']);
   } else if (provider === 'mal') {
-    await remove(['malToken', 'malRefresh', 'malExpires']);
+    await remove(['malToken', 'malRefresh', 'malExpires', 'malUser']);
   }
 }

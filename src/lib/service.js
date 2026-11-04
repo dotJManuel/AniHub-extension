@@ -4,6 +4,7 @@
 import * as anilist from '../providers/anilist.js';
 import * as mal from '../providers/mal.js';
 import * as auth from './auth.js';
+import * as storage from './storage.js';
 import { computeStatus } from './model.js';
 
 function providerOf(service) {
@@ -11,7 +12,7 @@ function providerOf(service) {
 }
 
 // Devuelve la lista actual (anime viendo + manga leyendo) de un servicio.
-export async function getList(service) {
+export async function getList(service, status = 'WATCHING') {
   const st = await auth.status();
   const out = { service, connected: !!st[service], anime: [], manga: [], errors: [] };
   if (!out.connected) return out;
@@ -19,12 +20,14 @@ export async function getList(service) {
   const provider = providerOf(service);
   for (const type of ['anime', 'manga']) {
     try {
-      out[type] = await provider.getCurrent(type);
+      out[type] = await provider.getByStatus(type, status);
     } catch (e) {
       out.errors.push(`${type}: ${e.message}`);
     }
   }
 
+  // Marca de tiempo local del último refresh correcto (para "sync hace X min").
+  if (!out.errors.length) await storage.set({ ['lastSync:' + service]: Date.now() });
   return out;
 }
 
@@ -71,4 +74,32 @@ export async function getNotifications() {
     }
   }
   return out;
+}
+
+// Notificaciones sin leer de AniList (MAL no tiene API de notificaciones).
+export async function getUnreadCount() {
+  const st = await auth.status();
+  return st.anilist ? anilist.getUnreadCount() : 0;
+}
+
+export async function markNotificationsRead() {
+  return anilist.markNotificationsRead();
+}
+
+// Usuario conectado de cada servicio + último refresh local.
+export async function getUser(service) {
+  const key = service === 'mal' ? 'malUser' : 'anilistUser';
+  let user = (await storage.get(key))[key];
+  if (!user) {
+    user = service === 'mal' ? await mal.getMe() : await anilist.getViewer();
+    if (service === 'mal') await storage.set({ malUser: user });
+  }
+  const syncKey = 'lastSync:' + service;
+  const lastSync = (await storage.get(syncKey))[syncKey] || null;
+  return { name: user?.name || '', lastSync };
+}
+
+// Buscador global: una página (12) de resultados de un tipo, solo en el sitio indicado.
+export async function searchPage({ service, q, type, page }) {
+  return providerOf(service).searchPage(q, type, page);
 }

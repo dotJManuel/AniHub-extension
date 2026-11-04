@@ -49,9 +49,19 @@ export async function getViewer() {
   return data.Viewer;
 }
 
+// Estados de AniList que corresponden a cada estado de lista ("viendo" incluye releyendo).
+const ANI_STATUSES = {
+  WATCHING: ['CURRENT', 'REPEATING'],
+  COMPLETED: ['COMPLETED'],
+  PAUSED: ['PAUSED'],
+  DROPPED: ['DROPPED'],
+  PLANNING: ['PLANNING'],
+};
+
 const LIST_QUERY = `
-query ($userId: Int, $type: MediaType) {
-  MediaListCollection(userId: $userId, type: $type, status_in: [CURRENT, REPEATING]) {
+query ($userId: Int, $type: MediaType, $statuses: [MediaListStatus], $chunk: Int) {
+  MediaListCollection(userId: $userId, type: $type, status_in: $statuses, sort: UPDATED_TIME_DESC, chunk: $chunk, perChunk: 500) {
+    hasNextChunk
     lists {
       entries {
         id
@@ -59,13 +69,14 @@ query ($userId: Int, $type: MediaType) {
         progressVolumes
         score(format: POINT_100)
         status
+        updatedAt
         media {
           id
           idMal
           status
           episodes
           chapters
-          nextAiringEpisode { episode }
+          nextAiringEpisode { episode timeUntilAiring }
           title { userPreferred }
           coverImage { large }
         }
@@ -74,35 +85,56 @@ query ($userId: Int, $type: MediaType) {
   }
 }`;
 
-// type: 'anime' | 'manga'
-export async function getCurrent(type) {
-  const viewer = await getViewer();
-  const data = await gql(LIST_QUERY, { userId: viewer.id, type: type.toUpperCase() });
-  const lists = data.MediaListCollection?.lists || [];
-  const items = [];
-  for (const list of lists) {
-    for (const e of list.entries) {
-      items.push({
-        provider: 'anilist',
-        id: e.media.id,
-        idMal: e.media.idMal || null,
-        listEntryId: e.id,
-        title: e.media.title.userPreferred,
-        total: (type === 'anime' ? e.media.episodes : e.media.chapters) || 0,
-        image: e.media.coverImage?.large || '',
-        status: FROM_ANI[e.status] || STATUS.WATCHING,
-        // Estado de emisión/publicación del medio (no de mi lista).
-        release: e.media.status === 'RELEASING' ? 'releasing'
-          : e.media.status === 'FINISHED' ? 'finished' : 'other',
-        // Último episodio emitido (el siguiente a emitir menos 1).
-        airingEp: e.media.nextAiringEpisode ? e.media.nextAiringEpisode.episode - 1 : null,
-        progress: e.progress || 0,
-        score: e.score || 0,
-      });
-    }
-  }
-  return items;
+// Próximo episodio: `at` = instante (epoch en segundos) en que sale.
+function nextOf(n) {
+  return n && n.episode != null && n.timeUntilAiring != null
+    ? { episode: n.episode, at: Math.floor(Date.now() / 1000) + n.timeUntilAiring }
+    : null;
 }
+
+// Lista de un estado (anime o manga) del usuario, más reciente primero. AniList entrega la lista en
+// bloques de 500; algunos usuarios además la separan por formato (varias listas "Completed …").
+// type: 'anime' | 'manga'; status: WATCHING | COMPLETED | PAUSED | DROPPED | PLANNING
+export async function getByStatus(type, status) {
+  const viewer = await getViewer();
+  const seen = new Set();
+  const rows = [];
+  for (let chunk = 1; chunk <= 20; chunk++) {
+    const data = await gql(LIST_QUERY, { userId: viewer.id, type: type.toUpperCase(), statuses: ANI_STATUSES[status], chunk });
+    const col = data.MediaListCollection;
+    for (const list of col?.lists || []) {
+      for (const e of list.entries) {
+        if (seen.has(e.media.id)) continue; // las listas personalizadas repiten entradas
+        seen.add(e.media.id);
+        rows.push({
+          at: e.updatedAt || 0,
+          item: {
+            provider: 'anilist',
+            id: e.media.id,
+            idMal: e.media.idMal || null,
+            listEntryId: e.id,
+            title: e.media.title.userPreferred,
+            total: (type === 'anime' ? e.media.episodes : e.media.chapters) || 0,
+            image: e.media.coverImage?.large || '',
+            status: FROM_ANI[e.status] || STATUS.WATCHING,
+            // Estado de emisión/publicación del medio (no de mi lista).
+            release: e.media.status === 'RELEASING' ? 'releasing'
+              : e.media.status === 'FINISHED' ? 'finished' : 'other',
+            // Último episodio emitido (el siguiente a emitir menos 1).
+            airingEp: e.media.nextAiringEpisode ? e.media.nextAiringEpisode.episode - 1 : null,
+            next: nextOf(e.media.nextAiringEpisode),
+            progress: e.progress || 0,
+            score: e.score || 0,
+          },
+        });
+      }
+    }
+    if (!col?.hasNextChunk) break;
+  }
+  return rows.sort((a, b) => b.at - a.at).map((r) => r.item);
+}
+
+export const getCurrent = (type) => getByStatus(type, 'WATCHING');
 
 // Escribe progreso/estado en AniList.
 export async function save(mediaId, { progress, status }) {
@@ -166,7 +198,7 @@ query ($id: Int, $type: MediaType) {
     averageScore meanScore popularity favourites
     rankings { rank type allTime }
     status episodes chapters volumes format season seasonYear
-    nextAiringEpisode { episode }
+    nextAiringEpisode { episode timeUntilAiring }
     genres
     description(asHtml: false)
     studios(isMain: true) { nodes { name } }
@@ -204,7 +236,9 @@ export async function getDetail(id, type) {
     members: m.favourites ?? null,
     membersLabel: 'Favorites',
     status: humanStatus(m.status),
+    release: m.status === 'RELEASING' ? 'releasing' : m.status === 'FINISHED' ? 'finished' : 'other',
     airingEp: m.nextAiringEpisode ? m.nextAiringEpisode.episode - 1 : null,
+    next: nextOf(m.nextAiringEpisode),
     episodes: (type === 'anime' ? m.episodes : m.chapters) ?? null,
     volumes: m.volumes ?? null,
     format: m.format || '',
@@ -254,10 +288,7 @@ export async function saveEntry(id, type, { status, score, progress, startDate, 
   return gql(query, variables);
 }
 
-const NOTIF_QUERY = `
-query {
-  Page(perPage: 25) {
-    notifications(resetNotificationCount: false) {
+const NOTIF_FIELDS = `
       __typename
       ... on AiringNotification { id type episode createdAt media { title { userPreferred } siteUrl coverImage { medium } } }
       ... on FollowingNotification { id type createdAt user { name siteUrl avatar { medium } } }
@@ -269,39 +300,43 @@ query {
       ... on RelatedMediaAdditionNotification { id type createdAt media { title { userPreferred } siteUrl coverImage { medium } } }
       ... on MediaDataChangeNotification { id type createdAt media { title { userPreferred } siteUrl coverImage { medium } } }
       ... on MediaMergeNotification { id type createdAt media { title { userPreferred } siteUrl coverImage { medium } } }
-      ... on MediaDeletionNotification { id type createdAt deletedMediaTitle }
-    }
+      ... on MediaDeletionNotification { id type createdAt deletedMediaTitle }`;
+
+const notifQuery = (reset) => `
+query {
+  Page(perPage: 25) {
+    notifications(resetNotificationCount: ${reset}) { ${NOTIF_FIELDS} }
   }
 }`;
 
 function notifText(n) {
-  const user = n.user?.name || 'Someone';
+  const user = n.user?.name || 'Alguien';
   const media = n.media?.title?.userPreferred || '';
   const cover = n.media?.coverImage?.medium || '';
   const avatar = n.user?.avatar?.medium || '';
   switch (n.__typename) {
     case 'AiringNotification':
-      return { text: `Episode ${n.episode} of ${media} aired`, url: n.media?.siteUrl, image: cover };
-    case 'FollowingNotification':
-      return { text: `${user} started following you`, url: n.user?.siteUrl, image: avatar };
-    case 'ActivityMentionNotification':
-      return { text: `${user} mentioned you`, url: '', image: avatar };
-    case 'ActivityReplyNotification':
-      return { text: `${user} replied to your activity`, url: '', image: avatar };
-    case 'ActivityLikeNotification':
-      return { text: `${user} liked your activity`, url: '', image: avatar };
-    case 'ActivityReplyLikeNotification':
-      return { text: `${user} liked your reply`, url: '', image: avatar };
-    case 'ThreadCommentReplyNotification':
-      return { text: `${user} replied in ${n.thread?.title || 'a thread'}`, url: n.thread?.siteUrl, image: avatar };
+      return { kind: 'episode', text: `Episodio ${n.episode} de ${media}`, url: n.media?.siteUrl, image: cover };
     case 'RelatedMediaAdditionNotification':
-      return { text: `${media} was added to the site`, url: n.media?.siteUrl, image: cover };
+      return { kind: 'site', text: media, url: n.media?.siteUrl, image: cover };
+    case 'FollowingNotification':
+      return { kind: 'follow', text: `${user} empezó a seguirte`, url: n.user?.siteUrl, image: avatar };
+    case 'ActivityMentionNotification':
+      return { kind: 'activity', text: `${user} te mencionó`, url: '', image: avatar };
+    case 'ActivityReplyNotification':
+      return { kind: 'activity', text: `${user} respondió a tu actividad`, url: '', image: avatar };
+    case 'ActivityLikeNotification':
+      return { kind: 'activity', text: `A ${user} le gustó tu actividad`, url: '', image: avatar };
+    case 'ActivityReplyLikeNotification':
+      return { kind: 'activity', text: `A ${user} le gustó tu respuesta`, url: '', image: avatar };
+    case 'ThreadCommentReplyNotification':
+      return { kind: 'thread', text: `${user} respondió en ${n.thread?.title || 'un hilo'}`, url: n.thread?.siteUrl, image: avatar };
     case 'MediaDataChangeNotification':
-      return { text: `${media} had data changes`, url: n.media?.siteUrl, image: cover };
+      return { kind: 'data', text: `${media}: datos actualizados`, url: n.media?.siteUrl, image: cover };
     case 'MediaMergeNotification':
-      return { text: `${media} was merged`, url: n.media?.siteUrl, image: cover };
+      return { kind: 'data', text: `${media}: entradas fusionadas`, url: n.media?.siteUrl, image: cover };
     case 'MediaDeletionNotification':
-      return { text: `${n.deletedMediaTitle || 'An entry'} was deleted`, url: '', image: '' };
+      return { kind: 'data', text: `${n.deletedMediaTitle || 'Una entrada'} fue eliminada`, url: '', image: '' };
     default:
       return null;
   }
@@ -309,13 +344,70 @@ function notifText(n) {
 
 // Notificaciones recientes del usuario (requiere sesión AniList).
 export async function getNotifications() {
-  const data = await gql(NOTIF_QUERY, {});
+  const data = await gql(notifQuery(false), {});
   const list = data.Page?.notifications || [];
   return list
     .map((n) => {
       const m = notifText(n);
       if (!m) return null;
-      return { id: n.id, text: m.text, url: m.url || '', image: m.image || '', createdAt: n.createdAt || 0 };
+      return { id: n.id, kind: m.kind, text: m.text, url: m.url || '', image: m.image || '', createdAt: n.createdAt || 0 };
     })
     .filter(Boolean);
+}
+
+// Notificaciones sin leer (AniList no marca cada una: son las N más recientes).
+export async function getUnreadCount() {
+  const data = await gql('query { Viewer { unreadNotificationCount } }', {});
+  return data.Viewer?.unreadNotificationCount || 0;
+}
+
+// `resetNotificationCount: true` pone el contador de AniList en 0 al cargar.
+export async function markNotificationsRead() {
+  await gql(notifQuery(true), {});
+}
+
+// --- Buscador global ----------------------------------------------------------
+
+const SEARCH_PAGE_SIZE = 12;
+
+const SEARCH_QUERY = `
+query ($q: String, $page: Int, $type: MediaType) {
+  Page(page: $page, perPage: ${SEARCH_PAGE_SIZE}) {
+    pageInfo { hasNextPage }
+    media(search: $q, type: $type, sort: SEARCH_MATCH) { ...M }
+  }
+}
+fragment M on Media {
+  id
+  format
+  status
+  episodes
+  chapters
+  averageScore
+  startDate { year }
+  title { userPreferred }
+  coverImage { large }
+  mediaListEntry { status }
+}`;
+
+// Una página (12) de resultados de un tipo en AniList (solo AniList; no se cruza con MAL).
+export async function searchPage(q, type, page) {
+  const data = await gql(SEARCH_QUERY, { q, type: type.toUpperCase(), page });
+  const p = data.Page;
+  return {
+    items: (p?.media || []).map((m) => ({
+      provider: 'anilist',
+      id: m.id,
+      type,
+      title: m.title.userPreferred,
+      image: m.coverImage?.large || '',
+      score: m.averageScore ?? null,
+      format: m.format ? String(m.format).replace(/_/g, ' ') : '',
+      year: m.startDate?.year ?? null,
+      status: humanStatus(m.status),
+      total: (type === 'anime' ? m.episodes : m.chapters) || 0,
+      inList: FROM_ANI[m.mediaListEntry?.status] || null,
+    })),
+    hasMore: !!p?.pageInfo?.hasNextPage,
+  };
 }
