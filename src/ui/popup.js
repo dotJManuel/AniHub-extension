@@ -61,6 +61,7 @@ const S = {
     error: null,
     scroll: 0,
     moreDay: null, // día cuyo "+N" está abierto (lista de todo lo que hay ese día)
+    stale: new Set(), // sitios cuya lista cambió (estado/progreso): el calendario se vuelve a pedir al abrirlo
   },
 };
 
@@ -307,6 +308,7 @@ async function step(id, delta) {
   updateCard(it);
   try {
     await send('SET_PROGRESS', { service: S.source, type: S.type, id, progress: next, total: it.total });
+    if (S.type === 'anime') S.cal.stale.add(S.source); // al llegar al último episodio puede pasar a Terminado
     toast(tr('home.saved', { site: SITE[S.source], n: next }));
   } catch (e) {
     if (it.progress === next) it.progress = prev;
@@ -546,6 +548,7 @@ async function saveEntry() {
   try {
     await send('SET_ENTRY', { service: D.svc, type: D.type, id: D.d.id, entry: D.entry });
     D.saving = false;
+    if (D.type === 'anime') S.cal.stale.add(D.svc);
     const wasOnList = isOnList();
     const statusChanged = D.saved.status !== D.entry.status;
     D.saved = { ...D.entry };
@@ -826,7 +829,7 @@ const approxText = (a) => (/^\d{4}-\d{2}$/.test(a) ? fmtPartialDate(a, currentLa
 function openCalendar() {
   S.view = 'calendar';
   render();
-  if (!S.cal.data[S.source]) loadCalendar();
+  if (!S.cal.data[S.source] || S.cal.stale.has(S.source)) loadCalendar(true);
 }
 
 async function loadCalendar(force = false) {
@@ -837,6 +840,7 @@ async function loadCalendar(force = false) {
   if (S.view === 'calendar') renderView();
   try {
     S.cal.data[svc] = await send('GET_CALENDAR', { service: svc });
+    S.cal.stale.delete(svc);
   } catch (e) {
     S.cal.error = e.message;
   }
@@ -1162,6 +1166,8 @@ document.addEventListener('click', async (ev) => {
         S.detail = null;
         render();
         $('#view').scrollTop = S.cal.scroll || 0;
+        // Si cambiaste el estado (p. ej. a Terminado) se vuelve a pedir: deja de salir aunque su emisión siga.
+        if (S.cal.stale.has(S.source)) loadCalendar(true);
       } else {
         goList();
       }
