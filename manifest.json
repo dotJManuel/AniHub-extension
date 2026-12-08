@@ -36,6 +36,7 @@
     "https://api.myanimelist.net/*",
     "https://myanimelist.net/*",
     "https://cdn.myanimelist.net/*",
+    "https://s4.anilist.co/*",
     "https://graphql.anilist.co/*",
     "https://api.jikan.moe/*",
     "https://*.workers.dev/*"

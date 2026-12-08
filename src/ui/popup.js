@@ -846,8 +846,17 @@ async function loadCalendar(force = false) {
 
 // MAL no da color: se toma el promedio de la portada (una vez por título, en caché).
 const calColorFailed = new Set();
+// Solo portadas de dominios con permiso en el manifest (si no, Chrome bloquea la lectura por CORS).
+const COVER_HOSTS = ['cdn.myanimelist.net', 's4.anilist.co'];
+const coverReadable = (url) => {
+  try {
+    return COVER_HOSTS.includes(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+};
 async function fillCalColors(entries) {
-  const missing = entries.filter((e) => !e.color && e.image && !calColors[calKey(e)] && !calColorFailed.has(calKey(e)));
+  const missing = entries.filter((e) => !e.color && coverReadable(e.image) && !calColors[calKey(e)] && !calColorFailed.has(calKey(e)));
   if (!missing.length) return;
   for (let i = 0; i < missing.length; i += 4) {
     const part = missing.slice(i, i + 4);
