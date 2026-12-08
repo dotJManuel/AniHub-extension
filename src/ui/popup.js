@@ -873,8 +873,7 @@ async function fillCalColors(entries) {
 }
 
 // Filas (episodios y estrenos) de un día.
-// withOngoing: además de episodios y estrenos del día, todo lo que "pasa" por ese día (vista Mes).
-function calDayRows(entries, day, withOngoing = false) {
+function calDayRows(entries, day) {
   const key = dayKey(day);
   const eps = episodesOn(entries, day).map((h) => ({
     e: h.entry,
@@ -888,21 +887,10 @@ function calDayRows(entries, day, withOngoing = false) {
       time: e.kind === 'season' ? '~' : e.premiereAt ? hhmm(e.premiereAt) : tr('cal.allDay'),
       meta: e.kind === 'season' ? `${approxText(e.approx).toUpperCase()} ${tr('info.approx').toUpperCase()}` : tr('cal.premiere').toUpperCase(),
     }));
-  if (!withOngoing) return [...eps, ...starts];
-  const shown = new Set([...eps, ...starts].map((r) => calKey(r.e)));
-  const ongoing = entries
-    .filter((e) => e.start <= key && lastDay(e) >= key && !shown.has(calKey(e)))
-    .sort((a, b) => a.title.localeCompare(b.title))
-    .map((e) => {
-      if (e.kind !== 'air') return { e, time: '', meta: `${tr('cal.premiere').toUpperCase()} · ${fmtPartialDate(e.start, currentLang()).toUpperCase()}`, ongoing: true };
-      const w = e.slotAt ? weekdayTime(e.slotAt, currentLang()) : null;
-      const prog = `EP ${e.progress}${e.episodes ? `/${e.episodes}` : ''}`;
-      return { e, time: w ? w.time : '', meta: w ? `${prog} · ${tr('cal.weekly', { day: w.day.toUpperCase() })}` : prog, ongoing: true };
-    });
-  return [...eps, ...starts, ...ongoing];
+  return [...eps, ...starts];
 }
 
-const calRowHtml = (r, i, all) => `${r.ongoing && !all?.[i - 1]?.ongoing ? `<span class="lbl mono cal-sub">// ${tr('cal.ongoing')}</span>` : ''}<button class="cal-row${r.ongoing ? ' ongoing' : ''}" data-act="cal-open" data-id="${r.e.id}">
+const calRowHtml = (r) => `<button class="cal-row" data-act="cal-open" data-id="${r.e.id}">
     <span class="cal-stripe" style="background:${calColor(r.e)}"></span>
     <span class="cal-row-main"><span class="cal-row-title">${esc(r.e.title)}</span><span class="cal-row-meta mono">${esc(r.meta)}</span></span>
     <span class="cal-row-time mono">${esc(r.time)}</span>
@@ -976,7 +964,7 @@ function calendarView() {
         .join('');
       return `<div class="cal-week" style="--lanes:${lanes}"><div class="cal-days">${days}</div><div class="cal-bars">${barHtml}${moreHtml}</div></div>`;
     });
-    const rows = calDayRows(entries, sel, true);
+    const rows = calDayRows(entries, sel);
     body = `<div class="cal-grid"><div class="cal-dow">${dow.map((d) => `<span>${d}</span>`).join('')}</div>${weeks.join('')}</div>
       <div class="sec-head"><span class="lbl mono">// ${esc(fmt(sel, { weekday: 'long', day: 'numeric', month: 'long' }).toUpperCase())}</span><span class="rule"></span></div>
       ${rows.length ? `<div class="cal-list">${rows.map(calRowHtml).join('')}</div>` : `<p class="cal-muted">${tr('cal.noDay')}</p>`}`;

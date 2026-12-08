@@ -366,8 +366,6 @@ a.nrow:hover { border-color: var(--mu); color: var(--tx); }
 .cal-row-title { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cal-row-meta { font-size: 10px; color: var(--mu); }
 .cal-row-time { font-size: 11px; font-weight: 600; }
-.cal-sub { display: block; margin-top: 4px; font-size: 10px; color: var(--mu); letter-spacing: 0.06em; }
-.cal-row.ongoing { background: transparent; }
 .cal-muted { color: var(--mu); font-size: 13px; padding: 8px 2px; }
 .cal-muted.small { font-size: 11px; padding-top: 12px; }
 .cal-ups { display: flex; flex-direction: column; margin-top: 4px; }

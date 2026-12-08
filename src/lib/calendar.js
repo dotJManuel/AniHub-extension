@@ -250,7 +250,7 @@ export async function averageImageColor(url) {
 // tono lo mínimo necesario (hasta ±150°). Los que nunca coinciden pueden repetir color sin problema.
 // Orden: primero lo que está en emisión (lo más visible), luego estrenos, por fecha.
 const HUE_GAP = 30;
-export function distinctColors(items {
+export function distinctColors(items) {
   const out = {};
   const done = [];
   for (const it of items) {
