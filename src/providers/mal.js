@@ -1,6 +1,8 @@
 // Provider de MyAnimeList (API v2 REST). Lee la lista actual y escribe progreso.
 import { MAL, STATUS } from '../config.js';
 import { ensureMalToken } from '../lib/auth.js';
+import { tr } from '../i18n.js';
+import { jstToUnix, nextBroadcastAt } from '../lib/broadcast.js';
 
 const FROM_MAL = {
   watching: STATUS.WATCHING,
@@ -45,7 +47,7 @@ async function apiFetch(path, { method = 'GET', body } = {}) {
   try {
     json = text ? JSON.parse(text) : {};
   } catch {
-    throw new Error('Respuesta inesperada de MyAnimeList.');
+    throw new Error(tr('err.malUnexpected'));
   }
   if (json.error) throw new Error(json.message || json.error);
   return json;
@@ -59,7 +61,7 @@ export async function getByStatus(type, status) {
   const malStatus = toMalStatus(status, type);
   const fields =
     type === 'anime'
-      ? 'list_status,num_episodes,status,main_picture,alternative_titles'
+      ? 'list_status,num_episodes,status,main_picture,alternative_titles,broadcast'
       : 'list_status,num_chapters,status,main_picture,alternative_titles';
   const items = [];
   for (let offset = 0; offset < 5000; offset += 1000) {
@@ -79,6 +81,8 @@ export async function getByStatus(type, status) {
         // MAL no expone el próximo episodio; no se cruza con AniList (cada sitio es independiente).
         airingEp: null,
         next: null,
+        // Solo para ordenar/mostrar: próxima emisión estimada con el horario semanal (broadcast) de MAL.
+        nextAt: type === 'anime' && node.status === 'currently_airing' ? nextBroadcastAt(node.broadcast) : null,
         // Estado de emisión/publicación del medio (currently_airing / finished_airing
         // para anime; currently_publishing / finished para manga).
         release:
@@ -116,19 +120,19 @@ export async function lookup(id, type) {
 function cap(s) {
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
 }
+// Los estados de MAL se pasan a los mismos códigos que usa AniList (la UI los traduce).
 function humanStatus(s) {
-  return (
-    {
-      currently_airing: 'En emisión',
-      finished_airing: 'Finalizado',
-      not_yet_aired: 'Sin estrenar',
-      currently_publishing: 'Publicándose',
-      finished: 'Finalizado',
-      on_hiatus: 'En pausa',
-      discontinued: 'Discontinuado',
-      not_yet_published: 'Sin publicar',
-    }[s] || s || '—'
-  );
+  const map = {
+    currently_airing: 'RELEASING',
+    currently_publishing: 'RELEASING',
+    finished_airing: 'FINISHED',
+    finished: 'FINISHED',
+    not_yet_aired: 'NOT_YET_RELEASED',
+    not_yet_published: 'NOT_YET_RELEASED',
+    on_hiatus: 'HIATUS',
+    discontinued: 'DISCONTINUED',
+  };
+  return map[s] || s || '';
 }
 
 // Jikan: API no oficial de MAL (scrapea MAL). La API oficial de MAL no expone
@@ -166,13 +170,16 @@ export async function getExtras(id, type) {
 }
 
 // Detalle principal (rápido). Los extras (Jikan) se piden con getExtras.
+// Clasificación por edad de MAL (códigos de la API) a su etiqueta habitual.
+const RATING = { g: 'G', pg: 'PG', pg_13: 'PG-13', r: 'R-17+', 'r+': 'R+', rx: 'Rx' };
+
 export async function getDetail(id, type) {
   const common =
     'id,title,main_picture,alternative_titles,start_date,end_date,synopsis,mean,rank,' +
     'popularity,num_list_users,genres,media_type,status,rating,source,studios,my_list_status';
   const fields =
     type === 'anime'
-      ? `${common},num_episodes,start_season`
+      ? `${common},num_episodes,start_season,broadcast,average_episode_duration`
       : `${common},num_chapters,num_volumes`;
   const m = await apiFetch(`/${type}/${id}?fields=${fields}`);
   const ls = m.my_list_status || {};
@@ -211,6 +218,14 @@ export async function getDetail(id, type) {
     genres: (m.genres || []).map((g) => g.name),
     studios: (m.studios || []).map((s) => s.name),
     source: m.source ? m.source.replace(/_/g, ' ') : '',
+    startDate: m.start_date || '',
+    endDate: m.end_date || '',
+    // MAL no da el horario del episodio 1: se estima con la fecha de estreno + la hora de emisión (JST).
+    premiereAt: m.status === 'not_yet_aired' ? jstToUnix(m.start_date, m.broadcast?.start_time) : null,
+    premiereExact: false,
+    broadcastAt: type === 'anime' && m.status === 'currently_airing' ? nextBroadcastAt(m.broadcast) : null,
+    duration: m.average_episode_duration ? Math.round(m.average_episode_duration / 60) : null,
+    rating: RATING[m.rating] || '',
     description: m.synopsis || '',
     externalLinks: [],
     streaming: [],

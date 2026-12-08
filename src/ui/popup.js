@@ -1,7 +1,8 @@
 import { send } from './api.js';
+import { currentLang, hasKey, tr } from '../i18n.js';
 import {
   $, $$, esc, pref, applyTheme, toggleTheme, resolveTheme, pad2, fmtNum, slugify, normalize, initials, coverBg,
-  displayScore, shortCountdown, longCountdown, timeAgo, cleanSynopsis, hue, icon, logoHtml, toast,
+  displayScore, behindOf, nextTime, shortCountdown, fmtPartialDate, fmtDateTime, weekdayTime, longCountdown, timeAgo, cleanSynopsis, hue, icon, logoHtml, toast,
 } from './common.js';
 
 // Cada sitio es independiente: la lista, el detalle y el guardado usan solo el sitio activo.
@@ -12,12 +13,14 @@ const LIST_STATUSES = ['WATCHING', 'COMPLETED', 'PAUSED', 'DROPPED', 'PLANNING']
 // Cuántas tarjetas se dibujan por grupo antes de pedir "Mostrar más" (las listas completas pueden ser enormes).
 const PAGE = 60;
 const LSTATUS_LABEL = (st, type) => ({
-  WATCHING: type === 'anime' ? 'Viendo' : 'Leyendo',
-  COMPLETED: 'Completado',
-  PAUSED: 'En pausa',
-  DROPPED: 'Dropeado',
-  PLANNING: 'Pendiente',
+  WATCHING: type === 'anime' ? tr('st.watching') : tr('st.reading'),
+  COMPLETED: tr('st.completed'),
+  PAUSED: tr('st.paused'),
+  DROPPED: tr('st.dropped'),
+  PLANNING: tr('st.planning'),
 })[st];
+// Etiqueta traducida de un código de estado de emisión ("RELEASING" -> "En emisión" / "Airing").
+const mediaStatus = (code) => (hasKey(`media.${code}`) ? tr(`media.${code}`) : code || '—');
 const LSTATUS_HEAD = (st, type) => ({
   WATCHING: type === 'anime' ? 'WATCHING' : 'READING',
   COMPLETED: 'COMPLETED',
@@ -32,7 +35,7 @@ const S = {
   source: 'mal',
   type: pref.get('activeType', 'anime') === 'manga' ? 'manga' : 'anime',
   filter: 'all',
-  byScore: false,
+  sort: 'airing', // 'airing' (fecha del próximo capítulo) | 'recent' | 'score'
   query: '',
   cache: {}, // servicio -> lista
   unread: 0,
@@ -41,6 +44,7 @@ const S = {
   detail: null,
   notifs: { loading: false, items: [], error: null, filter: 'all' },
   search: { q: '', data: null, loading: false, error: null, filter: 'all', seq: 0 },
+  menuOpen: false,
   lstatus: LIST_STATUSES.includes(pref.get('activeStatus')) ? pref.get('activeStatus') : 'WATCHING',
   shown: PAGE,
 };
@@ -65,18 +69,18 @@ function effectiveSource(wanted) {
 
 function actionsHtml() {
   return `<div class="hdr-row" style="gap:8px">
-    <button class="ibtn${S.syncing ? ' spin' : ''}" data-act="sync" aria-label="Sincronizar" title="Sincronizar">${icon.refresh()}</button>
-    <button class="ibtn" data-act="search" aria-label="Buscar" title="Buscar">${icon.search()}</button>
-    ${S.status.anilist ? `<button class="ibtn" data-act="notifs" aria-label="Notificaciones" title="Notificaciones">${icon.bell()}${S.unread > 0 ? '<span class="dot"></span>' : ''}</button>` : ''}
-    <button class="ibtn" data-act="theme" aria-label="Cambiar tema" title="Cambiar tema">${resolveTheme() === 'dark' ? icon.sun() : icon.moon()}</button>
-    <button class="ibtn" data-act="options" aria-label="Ajustes" title="Ajustes">${icon.sliders()}</button>
+    <button class="ibtn${S.syncing ? ' spin' : ''}" data-act="sync" aria-label="${tr('hdr.sync')}" title="${tr('hdr.sync')}">${icon.refresh()}</button>
+    <button class="ibtn" data-act="search" aria-label="${tr('nav.search')}" title="${tr('nav.search')}">${icon.search()}</button>
+    ${S.status.anilist ? `<button class="ibtn" data-act="notifs" aria-label="${tr('hdr.notifications')}" title="${tr('hdr.notifications')}">${icon.bell()}${S.unread > 0 ? '<span class="dot"></span>' : ''}</button>` : ''}
+    <button class="ibtn" data-act="theme" aria-label="${tr('hdr.theme')}" title="${tr('hdr.theme')}">${resolveTheme() === 'dark' ? icon.sun() : icon.moon()}</button>
+    <button class="ibtn" data-act="options" aria-label="${tr('nav.settings')}" title="${tr('nav.settings')}">${icon.sliders()}</button>
   </div>`;
 }
 
 // Segmentado MAL | AniList (solo si hay ambas cuentas conectadas).
 function segHtml() {
   if (!(S.status.mal && S.status.anilist)) return '';
-  return `<div class="segmented" role="group" aria-label="Fuente">
+  return `<div class="segmented" role="group" aria-label="${tr('hdr.source')}">
     ${['mal', 'anilist'].map((s) => `<button class="seg${S.source === s ? ' on' : ''}" data-act="source" data-v="${s}" aria-pressed="${S.source === s}">${SITE[s]}</button>`).join('')}
   </div>`;
 }
@@ -96,17 +100,18 @@ function renderHeader() {
       : S.view === 'search'
         ? `~/search/${slug}`
         : `~/${S.detail?.type || 'anime'}/${S.detail?.d ? slugify(S.detail.d.title) : '…'}`;
-  const backLabel = S.view === 'detail' && S.detail?.from === 'search' ? 'Buscar' : 'Mi lista';
+  const backLabel = S.view === 'detail' && S.detail?.from === 'search' ? tr('back.search') : tr('back.list');
   hdr.innerHTML = `<div class="hdr-row">
     <button class="btn" data-act="back">${icon.back()} ${backLabel}</button>
     <span class="route-path">${esc(path)}</span>
     <span class="grow"></span>
-    ${S.view === 'detail' ? `<span class="pill" title="Fuente de los datos">${SITE[S.detail.svc]}</span>` : ''}
-    <button class="ibtn" data-act="theme" aria-label="Cambiar tema" title="Cambiar tema">${resolveTheme() === 'dark' ? icon.sun() : icon.moon()}</button>
+    ${S.view === 'detail' ? `<span class="pill" title="${tr('sourceTitle')}">${SITE[S.detail.svc]}</span>` : ''}
+    <button class="ibtn" data-act="theme" aria-label="${tr('hdr.theme')}" title="${tr('hdr.theme')}">${resolveTheme() === 'dark' ? icon.sun() : icon.moon()}</button>
   </div>${S.view === 'search' ? segHtml() : ''}`;
 }
 
 function render() {
+  if (S.view !== 'list') S.menuOpen = false;
   renderHeader();
   renderView();
   renderMyList();
@@ -135,7 +140,7 @@ function hideBrokenImages() {
 
 function listView() {
   if (!S.status.mal && !S.status.anilist) {
-    return `<div class="banner"><p>Todavía no conectaste ninguna cuenta.</p><button class="btn pri" data-act="options">Conectar una cuenta</button></div>`;
+    return `<div class="banner"><p>${tr('home.noAccount')}</p><button class="btn pri" data-act="options">${tr('home.connectAccount')}</button></div>`;
   }
   const data = curData();
   if (!data) {
@@ -143,23 +148,33 @@ function listView() {
   }
   const filters =
     S.type === 'anime'
-      ? [['all', 'Todos'], ['releasing', 'En emisión'], ['finished', 'Finalizado']]
-      : [['all', 'Todos'], ['releasing', 'Publicando']];
+      ? [['all', tr('home.filterAll')], ['releasing', tr('home.filterAiring')], ['finished', tr('home.filterFinished')]]
+      : [['all', tr('home.filterAll')], ['releasing', tr('home.filterPublishing')]];
   if (!filters.some((f) => f[0] === S.filter)) S.filter = 'all';
   return `
     ${data.errors?.length ? `<div class="banner err">${data.errors.map((e) => `<p>${esc(e)}</p>`).join('')}</div>` : ''}
     <div class="toolbar">
-      <div class="tabs" role="tablist">
-        ${['anime', 'manga'].map((t) => `<button class="tab${S.type === t ? ' on' : ''}" role="tab" aria-selected="${S.type === t}" data-act="type" data-v="${t}">${t === 'anime' ? 'Anime' : 'Manga'} <span class="cnt">${data[t].length}</span></button>`).join('')}
+      <div class="toolbar-row">
+        <div class="tabs" role="tablist">
+          ${['anime', 'manga'].map((t) => `<button class="tab${S.type === t ? ' on' : ''}" role="tab" aria-selected="${S.type === t}" data-act="type" data-v="${t}">${t === 'anime' ? 'Anime' : 'Manga'} <span class="cnt">${data[t].length}</span></button>`).join('')}
+        </div>
+        <span class="grow"></span>
+        <label class="searchbox inline">${icon.search()}<input id="search" class="search" type="search" placeholder="${tr('home.searchList')}" aria-label="${tr('home.searchList')}" value="${esc(S.query)}" /></label>
+        <div class="menu-wrap">
+          <button class="ibtn sm${S.menuOpen ? ' active' : ''}" data-act="fmenu" aria-label="${tr('home.filterMenu')}" aria-haspopup="true" aria-expanded="${S.menuOpen}">${icon.filter()}${(S.lstatus === 'WATCHING' && S.filter !== 'all') || S.sort === 'score' ? '<span class="dot"></span>' : ''}</button>
+          ${S.menuOpen ? `<div class="popover" role="dialog" aria-label="${tr('home.filterMenu')}">
+            ${S.lstatus === 'WATCHING' ? `<div class="pop-sec"><span class="lbl">${tr('home.release')}</span><div class="chips wrap">${filters.map(([id, label]) => `<button class="chip${S.filter === id ? ' on' : ''}" data-act="filter" data-v="${id}">${label}</button>`).join('')}</div></div>` : ''}
+            <div class="pop-sec"><span class="lbl">${tr('home.sort')}</span><div class="chips wrap">
+              ${S.type === 'anime' ? `<button class="chip${S.sort === 'airing' ? ' on' : ''}" data-act="order" data-v="airing" aria-pressed="${S.sort === 'airing'}">${tr('home.sortAiring')}</button>` : ''}
+              <button class="chip${S.sort === 'recent' || (S.sort === 'airing' && S.type !== 'anime') ? ' on' : ''}" data-act="order" data-v="recent">${tr('home.sortRecent')}</button>
+              <button class="chip${S.sort === 'score' ? ' on' : ''}" data-act="order" data-v="score" aria-pressed="${S.sort === 'score'}">Score ↓</button>
+            </div></div>
+          </div>` : ''}
+        </div>
       </div>
-      <div class="chips scroll" role="group" aria-label="Estado de la lista">
+      <div class="chips scroll" role="group" aria-label="${tr('home.statusGroup')}">
         ${LIST_STATUSES.map((st) => `<button class="chip${S.lstatus === st ? ' on' : ''}" data-act="lstatus" data-v="${st}" aria-pressed="${S.lstatus === st}">${LSTATUS_LABEL(st, S.type)}</button>`).join('')}
       </div>
-      <div class="chips scroll">
-        ${S.lstatus === 'WATCHING' ? filters.map(([id, label]) => `<button class="chip${S.filter === id ? ' on' : ''}" data-act="filter" data-v="${id}">${label}</button>`).join('') : ''}
-        <button class="chip${S.byScore ? ' on' : ''}" data-act="byscore" aria-pressed="${S.byScore}">Score ↓</button>
-      </div>
-      <label class="searchbox">${icon.search()}<input id="search" class="search" type="search" placeholder="Buscar en tu lista…" aria-label="Buscar en tu lista" value="${esc(S.query)}" /></label>
     </div>
     <div id="groups"></div>`;
 }
@@ -180,11 +195,18 @@ function renderGroups() {
   const groups = defs
     .map(([key, label]) => {
       const g = watching ? items.filter((i) => i.release === key) : items;
-      return { label, items: S.byScore ? [...g].sort((a, b) => b.score - a.score) : g };
+      const ordered = S.sort === 'score' ? [...g].sort((a, b) => b.score - a.score) : g;
+      // En Airing (anime): 1º los atrasados (más atraso arriba); luego, a quien le falte menos para su próximo capítulo.
+      // Con orden por Score, el score desempata en lugar del tiempo.
+      const sorted =
+        watching && S.type === 'anime' && key === 'releasing'
+          ? [...ordered].sort((a, b) => behindOf(b) - behindOf(a) || (S.sort === 'airing' ? nextTime(a) - nextTime(b) : 0))
+          : ordered;
+      return { label, items: sorted };
     })
     .filter((g) => g.items.length);
   if (!groups.length) {
-    box.innerHTML = `<div class="empty">${q ? 'Sin resultados para tu búsqueda.' : watching ? 'Nada por aquí.' : `No tienes ${S.type === 'anime' ? 'animes' : 'mangas'} en “${LSTATUS_LABEL(S.lstatus, S.type)}”.`}</div>`;
+    box.innerHTML = `<div class="empty">${q ? tr('home.noResults') : watching ? tr('home.nothing') : tr(S.type === 'anime' ? 'home.emptyAnime' : 'home.emptyManga', { status: LSTATUS_LABEL(S.lstatus, S.type) })}</div>`;
     return;
   }
   box.innerHTML = groups
@@ -192,7 +214,7 @@ function renderGroups() {
       (g) => `<section class="group">
         <div class="grp-head"><span class="lbl mono">// ${g.label}</span><span class="count">${pad2(g.items.length)}</span><span class="rule"></span></div>
         <div class="cards">${g.items.slice(0, S.shown).map((it) => cardHtml(it)).join('')}</div>
-        ${g.items.length > S.shown ? `<div class="loadmore"><button class="btn" data-act="more">Mostrar más (${g.items.length - S.shown})</button></div>` : ''}
+        ${g.items.length > S.shown ? `<div class="loadmore"><button class="btn" data-act="more">${tr('home.showMore', { n: g.items.length - S.shown })}</button></div>` : ''}
       </section>`,
     )
     .join('');
@@ -206,21 +228,22 @@ function cardHtml(it) {
   const scale = pref.get('scale', 'orig');
   const busy = S.busy.has(it.id) ? ' disabled' : '';
   return `<article class="card" data-id="${it.id}">
-    <a class="cover" href="#" data-act="open" data-id="${it.id}" aria-label="Ver ${esc(it.title)}" style="background:${coverBg(it.title)}">
+    <a class="cover" href="#" data-act="open" data-id="${it.id}" aria-label="${esc(tr('card.view', { title: it.title }))}" style="background:${coverBg(it.title)}">
       ${it.image ? `<img class="cover-img" src="${esc(it.image)}" alt="" loading="lazy" />` : `<span class="hatch"></span><span class="initials">${esc(initials(it.title))}</span>`}
       ${it.score > 0 ? `<span class="badge score">${icon.star()}${esc(displayScore(it.score, it.provider, scale))}</span>` : ''}
-      ${it.next && S.type === 'anime' ? `<span class="badge next">EP ${it.next.episode} · ${shortCountdown(it.next)}</span>` : ''}
+      ${it.next && S.type === 'anime' ? `<span class="badge next">EP ${it.next.episode} · ${shortCountdown(it.next)}</span>` : !it.next && it.nextAt && S.type === 'anime' ? `<span class="badge next">~ ${shortCountdown({ episode: 0, at: it.nextAt })}</span>` : ''}
     </a>
     <span class="scrim"></span>
     <div class="overlay">
+      ${S.type === 'anime' && behindOf(it) > 0 ? `<span class="behind">BEHIND ${fmtNum(behindOf(it))}</span>` : ''}
       <h3 class="title2">${esc(it.title)}</h3>
       <div class="prog">
-        <div class="prog-row"><span><b><span class="unit">${unit}</span> ${it.total ? `${fmtNum(it.progress)} / ${fmtNum(it.total)}` : fmtNum(it.progress)}</b></span><span class="pct">${pct === null ? 'ongoing' : pct + '%'}</span></div>
+        <div class="prog-row"><span><b><span class="unit">${unit}</span> ${it.total ? `${fmtNum(it.progress)} / ${fmtNum(it.total)}` : fmtNum(it.progress)}</b></span><span class="pct">${pct === null ? tr('card.ongoing') : pct + '%'}</span></div>
         <div class="bar"><i style="width:${pct === null ? 100 : pct}%"></i></div>
       </div>
       ${S.lstatus === 'WATCHING' ? `<div class="steps">
-        <button class="step" data-act="dec" data-id="${it.id}" aria-label="Restar uno"${busy}>−</button>
-        <button class="step plus" data-act="inc" data-id="${it.id}" aria-label="Sumar uno"${busy}>+1</button>
+        <button class="step" data-act="dec" data-id="${it.id}" aria-label="${tr('card.minus')}"${busy}>−</button>
+        <button class="step plus" data-act="inc" data-id="${it.id}" aria-label="${tr('card.plus')}"${busy}>+1</button>
       </div>` : ''}
     </div>
   </article>`;
@@ -264,10 +287,10 @@ async function step(id, delta) {
   updateCard(it);
   try {
     await send('SET_PROGRESS', { service: S.source, type: S.type, id, progress: next, total: it.total });
-    toast(`Guardado en ${SITE[S.source]} (${next})`);
+    toast(tr('home.saved', { site: SITE[S.source], n: next }));
   } catch (e) {
     if (it.progress === next) it.progress = prev;
-    toast(`No se guardó: ${e.message}`, true);
+    toast(tr('home.notSaved', { msg: e.message }), true);
   } finally {
     S.busy.delete(id);
     updateCard(it);
@@ -277,11 +300,11 @@ async function step(id, delta) {
 // --- Detalle ---------------------------------------------------------------------
 
 const STATUS_LABEL = (type) => [
-  ['WATCHING', type === 'anime' ? 'Viendo' : 'Leyendo'],
-  ['COMPLETED', 'Completado'],
-  ['PAUSED', 'En pausa'],
-  ['DROPPED', 'Dropeado'],
-  ['PLANNING', 'Pendiente'],
+  ['WATCHING', type === 'anime' ? tr('st.watching') : tr('st.reading')],
+  ['COMPLETED', tr('st.completed')],
+  ['PAUSED', tr('st.paused')],
+  ['DROPPED', tr('st.dropped')],
+  ['PLANNING', tr('st.planning')],
 ];
 
 async function openDetail(id, type = S.type, from = 'list') {
@@ -331,7 +354,7 @@ function detailView() {
   if (!D) return '';
   if (D.error) return `<div class="banner err"><p>${esc(D.error)}</p></div>`;
   const d = D.d;
-  if (!d) return `<div class="empty">Cargando detalle…</div>`;
+  if (!d) return `<div class="empty">${tr('detail.loading')}</div>`;
   const isAnime = d.type === 'anime';
   const behind = d.airingEp != null ? Math.max(0, d.airingEp - (d.my.progress || 0)) : null;
   const syn = cleanSynopsis(d.description);
@@ -346,18 +369,37 @@ function detailView() {
   if (d.airingEp != null) cells.push(['AIRED', fmtNum(d.airingEp)]);
   if (behind != null) cells.push(['BEHIND', fmtNum(behind)]);
   if (d.provider === 'mal' && d.source) cells.push(['SOURCE', d.source.charAt(0).toUpperCase() + d.source.slice(1)]);
+  // Información de emisión: estreno (lo que aún no sale), inicio/fin, horario, duración, origen y clasificación.
+  const lang = currentLang();
+  const info = [];
+  if (d.status === 'NOT_YET_RELEASED') {
+    if (d.premiereAt) {
+      const when = `${fmtDateTime(d.premiereAt, lang)}${d.premiereExact ? '' : ' ' + tr('info.approx')}`;
+      const left = d.premiereAt > Date.now() / 1000 ? ` · ${tr('info.in', { time: longCountdown({ episode: 1, at: d.premiereAt }) })}` : '';
+      info.push([tr('info.premiere'), when + left]);
+    } else {
+      info.push([tr('info.premiere'), d.startDate ? fmtPartialDate(d.startDate, lang) : d.season || tr('info.tba')]);
+    }
+  } else {
+    if (d.startDate) info.push([tr('info.started'), fmtPartialDate(d.startDate, lang)]);
+    if (d.endDate) info.push([tr('info.ended'), fmtPartialDate(d.endDate, lang)]);
+  }
+  if (isAnime && d.broadcastAt) info.push([tr('info.broadcast'), tr('info.broadcastVal', weekdayTime(d.broadcastAt, lang))]);
+  if (isAnime && d.duration) info.push([tr('info.duration'), tr('info.durationVal', { n: d.duration })]);
+  if (d.source) info.push([tr('info.source'), d.source.charAt(0).toUpperCase() + d.source.slice(1)]);
+  if (d.rating) info.push([tr('info.rating'), d.rating]);
   const studio = d.studios?.[0];
   const links = (d.streaming || []).map((l) => `<a class="btn sm" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${icon.play()} ${esc(l.site)}</a>`).join('');
 
   return `<div class="detail">
     <section class="hero">
       ${d.image
-        ? `<button class="hero-cover" data-act="zoom" title="Ver imagen completa" aria-label="Ver imagen completa"><img src="${esc(d.image)}" alt="${esc(d.title)}" /></button>`
+        ? `<button class="hero-cover" data-act="zoom" title="${tr('detail.viewFull')}" aria-label="${tr('detail.viewFull')}"><img src="${esc(d.image)}" alt="${esc(d.title)}" /></button>`
         : `<div class="hero-cover" style="background:${coverBg(d.title)};cursor:default"></div>`}
       <div class="hero-info">
         <div class="hero-head">
           <div class="row-wrap">
-            <span class="pill${d.release === 'releasing' ? ' live' : ''}">● ${esc(d.status)}</span>
+            <span class="pill${d.release === 'releasing' ? ' live' : ''}">● ${esc(mediaStatus(d.status))}</span>
             ${d.format ? `<span class="pill">${esc(d.format)}</span>` : ''}
             ${d.season ? `<span class="pill">${esc(d.season)}</span>` : ''}
             ${studio ? `<span class="pill">${esc(studio)}</span>` : ''}
@@ -366,21 +408,22 @@ function detailView() {
           ${alts.length ? `<p class="alt-title">${esc(alts.join(' · '))}</p>` : ''}
         </div>
         <div class="row-wrap">
-          <a class="btn sm" href="${esc(d.siteUrl)}" target="_blank" rel="noopener noreferrer">${icon.out()} Abrir en ${SITE[d.provider]}</a>
+          <a class="btn sm" href="${esc(d.siteUrl)}" target="_blank" rel="noopener noreferrer">${icon.out()} ${tr('detail.openOn', { site: SITE[d.provider] })}</a>
           ${links}
         </div>
       </div>
     </section>
     <div class="stat-panel">${cells.map(([k, v]) => `<div class="stat"><span class="lbl">${esc(k)}</span><span class="val">${esc(v)}</span></div>`).join('')}</div>
-    ${syn.text ? `<div class="dsec"><span class="lbl">// SINOPSIS</span><p class="synopsis">${esc(syn.text)}</p>${syn.source ? `<span class="src-line">fuente: ${esc(syn.source)}</span>` : ''}</div>` : ''}
-    ${d.genres?.length ? `<div class="dsec"><span class="lbl">// GÉNEROS</span><div class="row-wrap">${d.genres.map((g) => `<span class="pill">${esc(g)}</span>`).join('')}</div></div>` : ''}
-    ${d.characters?.length ? `<div class="dsec"><span class="lbl">// PERSONAJES</span><div class="chars">${d.characters.map((c) => `
+    ${syn.text ? `<div class="dsec"><span class="lbl">// ${tr('detail.synopsis')}</span><p class="synopsis">${esc(syn.text)}</p>${syn.source ? `<span class="src-line">${esc(tr('detail.sourceLine', { x: syn.source }))}</span>` : ''}</div>` : ''}
+    ${d.genres?.length ? `<div class="dsec"><span class="lbl">// ${tr('detail.genres')}</span><div class="row-wrap">${d.genres.map((g) => `<span class="pill">${esc(g)}</span>`).join('')}</div></div>` : ''}
+    ${info.length ? `<div class="dsec"><span class="lbl">// ${tr('detail.info')}</span><dl class="info-list">${info.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></div>` : ''}
+    ${d.characters?.length ? `<div class="dsec"><span class="lbl">// ${tr('detail.characters')}</span><div class="chars">${d.characters.map((c) => `
       <div class="char">
         <span class="av" style="background:oklch(0.45 0.1 ${hue(c.name)})">${esc(initials(c.name))}${c.image ? `<img src="${esc(c.image)}" alt="" loading="lazy" />` : ''}</span>
         <span class="cn"><b title="${esc(c.name)}">${esc(c.name)}</b>${c.role ? `<span>${esc(c.role)}</span>` : ''}</span>
       </div>`).join('')}</div></div>` : ''}
-    ${D.loadingExtras ? `<span class="src-line">Cargando personajes y enlaces…</span>` : ''}
-    ${d.externalLinks?.length ? `<div class="dsec"><span class="lbl">// ENLACES</span><div class="row-wrap">${d.externalLinks.map((l) => `<a class="pill" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.site)}</a>`).join('')}</div></div>` : ''}
+    ${D.loadingExtras ? `<span class="src-line">${tr('detail.loadingExtras')}</span>` : ''}
+    ${d.externalLinks?.length ? `<div class="dsec"><span class="lbl">// ${tr('detail.links')}</span><div class="row-wrap">${d.externalLinks.map((l) => `<a class="pill" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.site)}</a>`).join('')}</div></div>` : ''}
   </div>`;
 }
 
@@ -391,8 +434,8 @@ const isDirty = () => JSON.stringify(S.detail.entry) !== JSON.stringify(S.detail
 function myListSummary() {
   const D = S.detail;
   const e = D.entry;
-  if (!isOnList() && !isDirty()) return 'No está en tu lista';
-  const statusName = e.status === 'REPEATING' ? (D.type === 'anime' ? 'Reviendo' : 'Releyendo') : (STATUS_LABEL(D.type).find(([v]) => v === e.status)?.[1] || '');
+  if (!isOnList() && !isDirty()) return tr('mylist.notInList');
+  const statusName = e.status === 'REPEATING' ? (D.type === 'anime' ? tr('st.repeating') : tr('st.rereading')) : (STATUS_LABEL(D.type).find(([v]) => v === e.status)?.[1] || '');
   const total = D.d.episodes || 0;
   return [statusName, `${D.type === 'anime' ? 'EP' : 'CH'} ${e.progress}${total ? ` / ${total}` : ''}`, e.score > 0 ? `★ ${e.score}` : ''].filter(Boolean).join(' · ');
 }
@@ -400,10 +443,10 @@ function myListSummary() {
 function syncState() {
   const D = S.detail;
   const dirty = JSON.stringify(D.entry) !== JSON.stringify(D.saved);
-  if (D.saving) return ['● guardando…', ' dirty'];
-  if (D.failed) return ['● error al guardar', ' err'];
-  if (dirty) return ['● sin guardar', ' dirty'];
-  return isOnList() ? ['● sincronizado', ''] : ['○ no está en tu lista', ''];
+  if (D.saving) return [tr('mylist.saving'), ' dirty'];
+  if (D.failed) return [tr('mylist.error'), ' err'];
+  if (dirty) return [tr('mylist.unsaved'), ' dirty'];
+  return isOnList() ? [tr('mylist.synced'), ''] : [tr('mylist.notInListState'), ''];
 }
 
 function renderMyList() {
@@ -419,39 +462,39 @@ function renderMyList() {
   const [label, cls] = syncState();
   root.innerHTML = `
     ${D.open ? '<div class="sheet-backdrop" data-act="mylist-close"></div>' : ''}
-    <aside class="mylist${D.open ? '' : ' collapsed'}" aria-label="Mi lista">
+    <aside class="mylist${D.open ? '' : ' collapsed'}" aria-label="${tr('mylist.title')}">
       <div class="mylist-head">
-        <h2>Mi lista</h2>
+        <h2>${tr('mylist.title')}</h2>
         <span class="sync-state${cls}" role="status">${label}</span>
-        <button class="btn sm" data-act="mylist-toggle" aria-expanded="${D.open}">${D.open ? 'Cerrar' : isOnList() ? 'Editar' : 'Agregar'}</button>
+        <button class="btn sm" data-act="mylist-toggle" aria-expanded="${D.open}">${D.open ? tr('detail.close') : isOnList() ? tr('mylist.edit') : tr('mylist.add')}</button>
       </div>
       <p class="mylist-sum mono">${esc(myListSummary())}</p>
       <div class="mylist-body">
         <div class="fgroup">
-          <span class="lbl">ESTADO</span>
+          <span class="lbl">${tr('mylist.status')}</span>
           <div class="st-row">
             ${STATUS_LABEL(D.type).map(([v, l]) => `<button class="st${e.status === v ? ' on' : ''}" data-act="status" data-v="${v}" aria-pressed="${e.status === v}">${l}</button>`).join('')}
-            ${e.status === 'REPEATING' ? `<button class="st on" aria-pressed="true">${isAnime ? 'Reviendo' : 'Releyendo'}</button>` : ''}
+            ${e.status === 'REPEATING' ? `<button class="st on" aria-pressed="true">${isAnime ? tr('st.repeating') : tr('st.rereading')}</button>` : ''}
           </div>
         </div>
         <div class="fgroup">
-          <label class="lbl" for="f-progress">PROGRESO · ${isAnime ? 'EPISODIOS' : 'CAPÍTULOS'}</label>
+          <label class="lbl" for="f-progress">${isAnime ? tr('mylist.progressEp') : tr('mylist.progressCh')}</label>
           <div class="prog-ctl">
-            <button class="mini" data-act="prog-dec" aria-label="Restar uno">−</button>
+            <button class="mini" data-act="prog-dec" aria-label="${tr('card.minus')}">−</button>
             <input id="f-progress" class="field" style="text-align:center" type="number" min="0" value="${e.progress}" />
-            <button class="mini plus" data-act="prog-inc" aria-label="Sumar uno">+</button>
+            <button class="mini plus" data-act="prog-inc" aria-label="${tr('card.plus')}">+</button>
           </div>
-          ${d.next && isAnime ? `<span class="hint">Siguiente: EP ${d.next.episode} · en ${longCountdown(d.next)}</span>` : ''}
+          ${d.next && isAnime ? `<span class="hint">${tr('mylist.next', { ep: d.next.episode, time: longCountdown(d.next) })}</span>` : ''}
         </div>
         <div class="fgroup">
-          <label class="lbl" for="f-score">PUNTUACIÓN · 0–${d.my.scoreMax}</label>
+          <label class="lbl" for="f-score">${tr('mylist.score', { max: d.my.scoreMax })}</label>
           <input id="f-score" class="field" type="number" min="0" max="${d.my.scoreMax}" value="${e.score}" />
         </div>
         <div class="two">
-          <div class="fgroup"><label class="lbl" for="f-start">INICIO</label><input id="f-start" class="field" type="date" value="${esc(e.startDate)}" /></div>
-          <div class="fgroup"><label class="lbl" for="f-finish">FIN</label><input id="f-finish" class="field" type="date" value="${esc(e.finishDate)}" /></div>
+          <div class="fgroup"><label class="lbl" for="f-start">${tr('mylist.start')}</label><input id="f-start" class="field" type="date" value="${esc(e.startDate)}" /></div>
+          <div class="fgroup"><label class="lbl" for="f-finish">${tr('mylist.end')}</label><input id="f-finish" class="field" type="date" value="${esc(e.finishDate)}" /></div>
         </div>
-        <button class="save" data-act="save"${D.saving ? ' disabled' : ''}>${D.saving ? 'Guardando…' : isOnList() ? 'Guardar cambios' : 'Agregar a mi lista'}</button>
+        <button class="save" data-act="save"${D.saving ? ' disabled' : ''}>${D.saving ? tr('mylist.savingBtn') : isOnList() ? tr('mylist.saveChanges') : tr('mylist.addToList')}</button>
       </div>
     </aside>`;
 }
@@ -498,12 +541,12 @@ async function saveEntry() {
     for (const r of S.search.data?.[D.type]?.items || []) if (r.id === D.d.id) r.inList = D.entry.status;
     D.open = false;
     renderMyList();
-    toast(`Guardado en ${SITE[D.svc]}`);
+    toast(tr('mylist.savedTo', { site: SITE[D.svc] }));
   } catch (e) {
     D.saving = false;
     D.failed = true;
     renderMyList();
-    toast(`Falló en ${SITE[D.svc]}: ${e.message}`, true);
+    toast(tr('mylist.failedOn', { site: SITE[D.svc], msg: e.message }), true);
   }
 }
 
@@ -513,7 +556,7 @@ function openLightbox(src, title) {
   box.className = 'lightbox';
   box.setAttribute('role', 'dialog');
   box.setAttribute('aria-modal', 'true');
-  box.innerHTML = `<img src="${esc(src)}" alt="${esc(title)}" /><button class="lightbox-close" aria-label="Cerrar">${icon.close()}</button>`;
+  box.innerHTML = `<img src="${esc(src)}" alt="${esc(title)}" /><button class="lightbox-close" aria-label="${tr('detail.close')}">${icon.close()}</button>`;
   const close = () => {
     box.remove();
     document.removeEventListener('keydown', onKey, true);
@@ -532,13 +575,14 @@ function openLightbox(src, title) {
 
 // --- Buscador global ------------------------------------------------------------------
 
+// Estado en tu lista, en mayúsculas (se traduce con los mismos textos de los estados).
 const LIST_LABEL = (type) => ({
-  WATCHING: type === 'anime' ? 'VIENDO' : 'LEYENDO',
-  PLANNING: 'PENDIENTE',
-  COMPLETED: 'COMPLETADO',
-  PAUSED: 'EN PAUSA',
-  DROPPED: 'DROPEADO',
-  REPEATING: type === 'anime' ? 'REVIENDO' : 'RELEYENDO',
+  WATCHING: (type === 'anime' ? tr('st.watching') : tr('st.reading')).toUpperCase(),
+  PLANNING: tr('st.planning').toUpperCase(),
+  COMPLETED: tr('st.completed').toUpperCase(),
+  PAUSED: tr('st.paused').toUpperCase(),
+  DROPPED: tr('st.dropped').toUpperCase(),
+  REPEATING: (type === 'anime' ? tr('st.repeating') : tr('st.rereading')).toUpperCase(),
 });
 const searchMin = () => (S.source === 'mal' ? 3 : 2); // MAL exige 3 caracteres; AniList acepta 2
 let searchTimer;
@@ -554,8 +598,8 @@ function openSearch() {
 function searchView() {
   const q = S.search.q;
   return `<label class="searchbox big">${icon.search()}
-      <input id="search-q" class="search" type="search" autocomplete="off" placeholder="Busca un anime o un manga…" aria-label="Buscar anime o manga" value="${esc(q)}" />
-      <button type="button" class="clear${q ? '' : ' hidden'}" data-act="sclear" aria-label="Borrar búsqueda">${icon.close(16)}</button>
+      <input id="search-q" class="search" type="search" autocomplete="off" placeholder="${tr('search.placeholder')}" aria-label="${tr('search.aria')}" value="${esc(q)}" />
+      <button type="button" class="clear${q ? '' : ' hidden'}" data-act="sclear" aria-label="${tr('search.clear')}">${icon.close(16)}</button>
     </label>
     <div id="sresults"></div>`;
 }
@@ -565,7 +609,7 @@ function resultCardHtml(r) {
   const scale = pref.get('scale', 'orig');
   const meta = [r.format, r.year ? String(r.year) : '', r.total ? `${r.total} ${unit}` : ''].filter(Boolean).join(' · ');
   return `<article class="card">
-    <a class="cover" href="#" data-act="open-result" data-id="${r.id}" data-type="${r.type}" aria-label="Ver ${esc(r.title)}" style="background:${coverBg(r.title)}">
+    <a class="cover" href="#" data-act="open-result" data-id="${r.id}" data-type="${r.type}" aria-label="${esc(tr('card.view', { title: r.title }))}" style="background:${coverBg(r.title)}">
       ${r.image ? `<img class="cover-img" src="${esc(r.image)}" alt="" loading="lazy" />` : `<span class="hatch"></span><span class="initials">${esc(initials(r.title))}</span>`}
       ${r.inList ? `<span class="badge next">${LIST_LABEL(r.type)[r.inList]}</span>` : ''}
       ${r.score != null && r.score > 0 ? `<span class="badge score">${icon.star()}${esc(displayScore(r.score, r.provider, scale))}</span>` : ''}
@@ -584,11 +628,11 @@ function renderResults() {
   const s = S.search;
   const q = s.q.trim();
   if (!S.status[S.source]) {
-    box.innerHTML = `<div class="banner"><p>Conecta ${SITE[S.source]} para buscar ahí.</p><button class="btn pri" data-act="options">Conectar ${SITE[S.source]}</button></div>`;
+    box.innerHTML = `<div class="banner"><p>${tr('search.connectToSearch', { site: SITE[S.source] })}</p><button class="btn pri" data-act="options">${tr('home.connectSite', { site: SITE[S.source] })}</button></div>`;
     return;
   }
   if (q.length < searchMin()) {
-    box.innerHTML = `<div class="empty">${q.length === 0 ? `Escribe el nombre de un anime o manga para buscarlo en ${SITE[S.source]}.` : `Escribe al menos ${searchMin()} caracteres.`}</div>`;
+    box.innerHTML = `<div class="empty">${q.length === 0 ? tr('search.hintEmpty', { site: SITE[S.source] }) : tr('search.hintMin', { n: searchMin() })}</div>`;
     return;
   }
   if (s.loading) {
@@ -601,18 +645,18 @@ function renderResults() {
     return;
   }
   const total = data.anime.items.length + data.manga.items.length;
-  const filters = [['all', 'Todo', total], ['anime', 'Anime', data.anime.items.length], ['manga', 'Manga', data.manga.items.length]];
+  const filters = [['all', tr('search.all'), total], ['anime', 'Anime', data.anime.items.length], ['manga', 'Manga', data.manga.items.length]];
   const groups = [['anime', 'ANIME'], ['manga', 'MANGA']].filter(([t]) => (s.filter === 'all' || s.filter === t) && data[t].items.length);
   box.innerHTML = `
     ${data.errors.length ? `<div class="banner err">${data.errors.map((e) => `<p>${esc(e)}</p>`).join('')}</div>` : ''}
     <div class="chips scroll" style="margin:12px 0 14px">${filters.map(([id, label, n]) => `<button class="chip${s.filter === id ? ' on' : ''}" data-act="sfilter" data-v="${id}">${label} ${n}</button>`).join('')}</div>
-    ${!groups.length && !data.errors.length ? `<div class="empty">Sin resultados para “${esc(q)}”.</div>` : ''}
+    ${!groups.length && !data.errors.length ? `<div class="empty">${esc(tr('search.noResults', { q }))}</div>` : ''}
     ${groups.map(([t, label]) => {
       const d = data[t];
       return `<section class="group">
         <div class="grp-head"><span class="lbl mono">// ${label}</span><span class="count">${pad2(d.items.length)}</span><span class="rule"></span></div>
         <div class="cards">${d.items.map(resultCardHtml).join('')}</div>
-        ${d.more ? `<div class="loadmore"><button class="btn" data-act="smore" data-v="${t}"${d.loading ? ' disabled' : ''}>${d.loading ? 'Cargando…' : 'Cargar más'}</button></div>` : ''}
+        ${d.more ? `<div class="loadmore"><button class="btn" data-act="smore" data-v="${t}"${d.loading ? ' disabled' : ''}>${d.loading ? tr('common.loading') : tr('search.loadMore')}</button></div>` : ''}
       </section>`;
     }).join('')}`;
   hideBrokenImages();
@@ -660,7 +704,7 @@ async function loadMore(type) {
     d.more = r.hasMore;
   } catch (e) {
     if (seq !== s.seq) return;
-    toast(`No se pudo cargar más: ${e.message}`, true);
+    toast(tr('search.loadMoreFail', { msg: e.message }), true);
   }
   d.loading = false;
   if (S.view === 'search') renderResults();
@@ -668,10 +712,11 @@ async function loadMore(type) {
 
 // --- Actividad -------------------------------------------------------------------
 
-const KIND_LABEL = {
-  episode: 'NUEVO EPISODIO', site: 'AÑADIDO AL SITIO', follow: 'NUEVO SEGUIDOR', activity: 'ACTIVIDAD',
-  thread: 'FORO', data: 'CAMBIO EN EL SITIO', other: 'AVISO',
-};
+// La frase de cada notificación se arma aquí, en el idioma de la app; los nombres (usuario, título, hilo) vienen de AniList.
+function notifText(n) {
+  if (n.code === 'deleted' && !n.media) return tr('notif.deleted', { media: tr('notif.entry') });
+  return tr(`notif.${n.code}`, { user: n.user || tr('notif.someone'), media: n.media, thread: n.thread || tr('notif.thread'), ep: n.episode ?? '' });
+}
 
 async function openNotifs() {
   S.view = 'notifs';
@@ -692,34 +737,34 @@ async function openNotifs() {
 function notifsView() {
   const N = S.notifs;
   const head = `<div class="act-head">
-    <div class="ttl"><h1>Actividad</h1>${!N.loading && !N.error ? `<span class="meta">AniList · ${N.items.length} · ${S.unread} sin leer</span>` : ''}</div>
-    ${S.unread > 0 ? `<button class="btn sm" data-act="markread">${icon.checkAll(16)} Marcar todo como leído</button>` : ''}
+    <div class="ttl"><h1>${tr('act.title')}</h1>${!N.loading && !N.error ? `<span class="meta">${tr('act.meta', { n: N.items.length, u: S.unread })}</span>` : ''}</div>
+    ${S.unread > 0 ? `<button class="btn sm" data-act="markread">${icon.checkAll(16)} ${tr('act.markAll')}</button>` : ''}
   </div>`;
   if (!S.status.anilist) {
-    return `${head}<div class="banner"><p>Las notificaciones solo están disponibles con AniList; MyAnimeList no ofrece esa API.</p><button class="btn pri" data-act="options">Conectar AniList</button></div>`;
+    return `${head}<div class="banner"><p>${tr('act.onlyAniList')}</p><button class="btn pri" data-act="options">${tr('act.connectAniList')}</button></div>`;
   }
-  if (N.loading) return `${head}<div class="empty">Cargando actividad…</div>`;
+  if (N.loading) return `${head}<div class="empty">${tr('act.loading')}</div>`;
   if (N.error) return `${head}<div class="banner err"><p>${esc(N.error)}</p></div>`;
   // AniList no marca cada notificación: las N más recientes son las no leídas.
   const unreadIds = new Set(N.items.slice(0, S.unread).map((n) => n.id));
   const weekAgo = Math.floor(Date.now() / 1000) - 7 * 86400;
   const list = N.items.filter((n) => N.filter === 'all' || n.kind === N.filter);
   const sections = [
-    ['ESTA SEMANA', list.filter((n) => n.createdAt >= weekAgo)],
-    ['ANTES', list.filter((n) => n.createdAt < weekAgo)],
+    [tr('act.thisWeek'), list.filter((n) => n.createdAt >= weekAgo)],
+    [tr('act.earlier'), list.filter((n) => n.createdAt < weekAgo)],
   ].filter(([, items]) => items.length);
   const row = (n) => {
     const inner = `
-      <span class="th" style="background:${coverBg(n.text)}">${esc(initials(n.text))}${n.image ? `<img src="${esc(n.image)}" alt="" loading="lazy" />` : ''}</span>
-      <span class="tx"><span class="kind ${n.kind}">${KIND_LABEL[n.kind] || 'AVISO'}</span><span class="body">${esc(n.text)}</span></span>
-      <span class="side"><span class="ago">${timeAgo(n.createdAt)}</span>${unreadIds.has(n.id) ? '<span class="unread" aria-label="Sin leer"></span>' : ''}</span>`;
+      <span class="th" style="background:${coverBg(notifText(n))}">${esc(initials(notifText(n)))}${n.image ? `<img src="${esc(n.image)}" alt="" loading="lazy" />` : ''}</span>
+      <span class="tx"><span class="kind ${n.kind}">${hasKey(`kind.${n.kind}`) ? tr(`kind.${n.kind}`) : tr('kind.other')}</span><span class="body">${esc(notifText(n))}</span></span>
+      <span class="side"><span class="ago">${timeAgo(n.createdAt)}</span>${unreadIds.has(n.id) ? `<span class="unread" aria-label="${tr('act.unread')}"></span>` : ''}</span>`;
     return n.url ? `<a class="nrow" href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">${inner}</a>` : `<div class="nrow">${inner}</div>`;
   };
   return `${head}
     <div class="chips scroll">
-      ${[['all', 'Todo'], ['episode', 'Episodios'], ['site', 'Nuevos en el sitio']].map(([id, l]) => `<button class="chip${N.filter === id ? ' on' : ''}" data-act="nfilter" data-v="${id}">${l}</button>`).join('')}
+      ${[['all', tr('act.fAll')], ['episode', tr('act.fEpisodes')], ['site', tr('act.fSite')]].map(([id, l]) => `<button class="chip${N.filter === id ? ' on' : ''}" data-act="nfilter" data-v="${id}">${l}</button>`).join('')}
     </div>
-    ${!sections.length ? '<div class="empty">No hay notificaciones.</div>' : ''}
+    ${!sections.length ? `<div class="empty">${tr('act.none')}</div>` : ''}
     <div class="act-list">
       ${sections.map(([label, items]) => `<div class="sec-head"><span class="lbl mono">// ${label}</span><span class="rule"></span></div>${items.map(row).join('')}`).join('')}
     </div>`;
@@ -735,6 +780,10 @@ function goList() {
 }
 
 document.addEventListener('click', async (ev) => {
+  if (S.menuOpen && !ev.target.closest('.menu-wrap')) {
+    S.menuOpen = false;
+    if (S.view === 'list') renderView();
+  }
   const el = ev.target.closest('[data-act]');
   if (!el) return;
   const act = el.dataset.act;
@@ -792,7 +841,15 @@ document.addEventListener('click', async (ev) => {
       renderView();
       break;
     case 'byscore':
-      S.byScore = !S.byScore;
+      S.sort = S.sort === 'score' ? 'recent' : 'score';
+      renderView();
+      break;
+    case 'order':
+      S.sort = v;
+      renderView();
+      break;
+    case 'fmenu':
+      S.menuOpen = !S.menuOpen;
       renderView();
       break;
     case 'open':
@@ -847,10 +904,10 @@ document.addEventListener('click', async (ev) => {
       try {
         await send('MARK_NOTIFS_READ');
         S.unread = 0;
-        toast('Todo marcado como leído');
+        toast(tr('act.markedAll'));
         render();
       } catch (e) {
-        toast(`No se pudo marcar: ${e.message}`, true);
+        toast(tr('act.markFail', { msg: e.message }), true);
       }
       break;
     case 'zoom':
@@ -906,6 +963,11 @@ document.addEventListener('input', (ev) => {
 });
 
 document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && S.menuOpen) {
+    S.menuOpen = false;
+    if (S.view === 'list') renderView();
+    return;
+  }
   if (ev.key === 'Escape' && S.view === 'detail' && S.detail?.open) {
     S.detail.open = false;
     renderMyList();
@@ -916,6 +978,21 @@ document.addEventListener('keydown', (ev) => {
 
 async function boot() {
   applyTheme();
+  document.documentElement.lang = currentLang();
+  // Botones flotantes subir / bajar sobre el área de contenido.
+  const view = $('#view');
+  const up = $('#totop');
+  const down = $('#tobottom');
+  up.title = up.ariaLabel = tr('ui.top');
+  down.title = down.ariaLabel = tr('ui.bottom');
+  const updateFab = () => {
+    up.classList.toggle('show', view.scrollTop > 240);
+    down.classList.toggle('show', view.scrollHeight - view.clientHeight - view.scrollTop > 240);
+  };
+  view.addEventListener('scroll', updateFab, { passive: true });
+  new MutationObserver(updateFab).observe(view, { childList: true, subtree: true });
+  up.addEventListener('click', () => view.scrollTo({ top: 0, behavior: 'smooth' }));
+  down.addEventListener('click', () => view.scrollTo({ top: view.scrollHeight, behavior: 'smooth' }));
   try {
     S.status = await send('STATUS');
   } catch {

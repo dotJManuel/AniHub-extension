@@ -1,6 +1,7 @@
 // Provider de AniList (GraphQL). Lee la lista actual y escribe progreso.
 import { ANILIST, STATUS } from '../config.js';
 import * as storage from '../lib/storage.js';
+import { tr } from '../i18n.js';
 
 const FROM_ANI = {
   CURRENT: STATUS.WATCHING,
@@ -21,7 +22,7 @@ const TO_ANI = {
 
 async function gql(query, variables) {
   const { anilistToken } = await storage.get('anilistToken');
-  if (!anilistToken) throw new Error('No autenticado en AniList.');
+  if (!anilistToken) throw new Error(tr('err.notAuthAni'));
   const res = await fetch(ANILIST.graphql, {
     method: 'POST',
     headers: {
@@ -36,9 +37,9 @@ async function gql(query, variables) {
     const e = json.errors[0];
     if (e.status === 400 || /token/i.test(e.message || '')) {
       await storage.clearProvider('anilist');
-      throw new Error('La sesión de AniList no es válida. Vuelve a conectar.');
+      throw new Error(tr('err.aniInvalid'));
     }
-    throw new Error(e.message || 'Error de AniList');
+    throw new Error(e.message || tr('err.aniGeneric'));
   }
   return json.data;
 }
@@ -166,6 +167,13 @@ export async function lookup({ id, idMal, type }) {
 function cap(s) {
   return s ? s.charAt(0) + s.slice(1).toLowerCase() : '';
 }
+// Fecha de AniList que puede venir incompleta -> "AAAA", "AAAA-MM" o "AAAA-MM-DD" ('' si no hay año).
+function fuzzyPartial(fd) {
+  if (!fd?.year) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  return fd.month ? (fd.day ? `${fd.year}-${p(fd.month)}-${p(fd.day)}` : `${fd.year}-${p(fd.month)}`) : String(fd.year);
+}
+
 function fuzzyToStr(fd) {
   if (fd && fd.year && fd.month && fd.day) {
     return `${String(fd.year).padStart(4, '0')}-${String(fd.month).padStart(2, '0')}-${String(fd.day).padStart(2, '0')}`;
@@ -176,16 +184,9 @@ function strToFuzzy(s) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || '');
   return m ? { year: +m[1], month: +m[2], day: +m[3] } : { year: null, month: null, day: null };
 }
+// El estado de emisión se guarda como código de AniList (RELEASING, FINISHED…); la UI lo traduce.
 function humanStatus(s) {
-  return (
-    {
-      RELEASING: 'En emisión',
-      FINISHED: 'Finalizado',
-      NOT_YET_RELEASED: 'Sin estrenar',
-      CANCELLED: 'Cancelado',
-      HIATUS: 'En pausa',
-    }[s] || s || '—'
-  );
+  return s || '';
 }
 
 const DETAIL_QUERY = `
@@ -198,6 +199,9 @@ query ($id: Int, $type: MediaType) {
     averageScore meanScore popularity favourites
     rankings { rank type allTime }
     status episodes chapters volumes format season seasonYear
+    startDate { year month day }
+    endDate { year month day }
+    duration source(version: 3) isAdult
     nextAiringEpisode { episode timeUntilAiring }
     genres
     description(asHtml: false)
@@ -245,7 +249,15 @@ export async function getDetail(id, type) {
     season: m.season ? `${cap(m.season)} ${m.seasonYear || ''}`.trim() : '',
     genres: m.genres || [],
     studios: (m.studios?.nodes || []).map((s) => s.name),
-    source: '',
+    source: m.source ? String(m.source).replace(/_/g, ' ').toLowerCase() : '',
+    startDate: fuzzyPartial(m.startDate),
+    endDate: fuzzyPartial(m.endDate),
+    // AniList ya conoce el horario del episodio 1 cuando está anunciado (fecha y hora exactas).
+    premiereAt: m.status === 'NOT_YET_RELEASED' ? nextOf(m.nextAiringEpisode)?.at ?? null : null,
+    premiereExact: true,
+    broadcastAt: m.status === 'RELEASING' ? nextOf(m.nextAiringEpisode)?.at ?? null : null,
+    duration: m.duration ?? null,
+    rating: m.isAdult ? '18+' : '',
     description: m.description || '',
     externalLinks: links
       .filter((l) => l.type !== 'STREAMING')
@@ -309,34 +321,36 @@ query {
   }
 }`;
 
+// Datos de una notificación tal cual llegan de AniList (sin texto: la frase se arma en la UI).
 function notifText(n) {
-  const user = n.user?.name || 'Alguien';
+  const user = n.user?.name || '';
   const media = n.media?.title?.userPreferred || '';
   const cover = n.media?.coverImage?.medium || '';
   const avatar = n.user?.avatar?.medium || '';
+  const base = { user, media, thread: n.thread?.title || '', episode: null, url: '', image: '' };
   switch (n.__typename) {
     case 'AiringNotification':
-      return { kind: 'episode', text: `Episodio ${n.episode} de ${media}`, url: n.media?.siteUrl, image: cover };
+      return { ...base, kind: 'episode', code: 'airing', episode: n.episode ?? null, url: n.media?.siteUrl || '', image: cover };
     case 'RelatedMediaAdditionNotification':
-      return { kind: 'site', text: media, url: n.media?.siteUrl, image: cover };
+      return { ...base, kind: 'site', code: 'site', url: n.media?.siteUrl || '', image: cover };
     case 'FollowingNotification':
-      return { kind: 'follow', text: `${user} empezó a seguirte`, url: n.user?.siteUrl, image: avatar };
+      return { ...base, kind: 'follow', code: 'follow', url: n.user?.siteUrl || '', image: avatar };
     case 'ActivityMentionNotification':
-      return { kind: 'activity', text: `${user} te mencionó`, url: '', image: avatar };
+      return { ...base, kind: 'activity', code: 'mention', image: avatar };
     case 'ActivityReplyNotification':
-      return { kind: 'activity', text: `${user} respondió a tu actividad`, url: '', image: avatar };
+      return { ...base, kind: 'activity', code: 'reply', image: avatar };
     case 'ActivityLikeNotification':
-      return { kind: 'activity', text: `A ${user} le gustó tu actividad`, url: '', image: avatar };
+      return { ...base, kind: 'activity', code: 'like', image: avatar };
     case 'ActivityReplyLikeNotification':
-      return { kind: 'activity', text: `A ${user} le gustó tu respuesta`, url: '', image: avatar };
+      return { ...base, kind: 'activity', code: 'replyLike', image: avatar };
     case 'ThreadCommentReplyNotification':
-      return { kind: 'thread', text: `${user} respondió en ${n.thread?.title || 'un hilo'}`, url: n.thread?.siteUrl, image: avatar };
+      return { ...base, kind: 'thread', code: 'threadReply', url: n.thread?.siteUrl || '', image: avatar };
     case 'MediaDataChangeNotification':
-      return { kind: 'data', text: `${media}: datos actualizados`, url: n.media?.siteUrl, image: cover };
+      return { ...base, kind: 'data', code: 'dataChange', url: n.media?.siteUrl || '', image: cover };
     case 'MediaMergeNotification':
-      return { kind: 'data', text: `${media}: entradas fusionadas`, url: n.media?.siteUrl, image: cover };
+      return { ...base, kind: 'data', code: 'merge', url: n.media?.siteUrl || '', image: cover };
     case 'MediaDeletionNotification':
-      return { kind: 'data', text: `${n.deletedMediaTitle || 'Una entrada'} fue eliminada`, url: '', image: '' };
+      return { ...base, kind: 'data', code: 'deleted', media: n.deletedMediaTitle || '' };
     default:
       return null;
   }
@@ -350,7 +364,7 @@ export async function getNotifications() {
     .map((n) => {
       const m = notifText(n);
       if (!m) return null;
-      return { id: n.id, kind: m.kind, text: m.text, url: m.url || '', image: m.image || '', createdAt: n.createdAt || 0 };
+      return { id: n.id, createdAt: n.createdAt || 0, ...m };
     })
     .filter(Boolean);
 }

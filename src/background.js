@@ -5,6 +5,7 @@
 import * as auth from './lib/auth.js';
 import * as service from './lib/service.js';
 import * as storage from './lib/storage.js';
+import { loadLang } from './i18n.js';
 
 const handlers = {
   async STATUS() {
@@ -63,7 +64,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     sendResponse({ ok: false, error: `Comando desconocido: ${msg?.cmd}` });
     return false;
   }
-  handler(msg)
+  loadLang()
+    .then(() => handler(msg))
     .then((data) => sendResponse({ ok: true, data }))
     .catch((e) => sendResponse({ ok: false, error: e.message || String(e) }));
   return true; // respuesta asíncrona

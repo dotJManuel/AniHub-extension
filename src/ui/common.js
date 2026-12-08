@@ -6,6 +6,8 @@ export const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
 
+import { tr } from '../i18n.js';
+
 // Preferencias de UI (el popup y las opciones comparten localStorage: mismo origen).
 export const pref = {
   get(k, d = null) {
@@ -89,6 +91,17 @@ export function displayScore(score, provider, scale) {
 }
 
 const nowSec = () => Math.floor(Date.now() / 1000);
+// Capítulos de atraso: episodios ya emitidos que aún no he visto (solo si el sitio informa del último emitido; AniList).
+export function behindOf(i) {
+  return i.release === 'releasing' && i.airingEp != null ? Math.max(0, i.airingEp - (i.progress || 0)) : 0;
+}
+
+
+// Momento de la próxima emisión de un item (exacta en AniList, estimada en MAL) o Infinity si no se conoce.
+export function nextTime(i) {
+  return i.next?.at ?? i.nextAt ?? Infinity;
+}
+
 export function shortCountdown(next) {
   const sec = Math.max(0, next.at - nowSec());
   const d = Math.floor(sec / 86400);
@@ -108,12 +121,12 @@ export function longCountdown(next) {
 }
 export function agoLabel(ms) {
   const s = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (s < 45) return 'hace un momento';
+  if (s < 45) return tr('ago.moment');
   const m = Math.floor(s / 60);
-  if (m < 60) return `hace ${Math.max(1, m)} min`;
+  if (m < 60) return tr('ago.min', { n: Math.max(1, m) });
   const h = Math.floor(m / 60);
-  if (h < 24) return `hace ${h} h`;
-  return `hace ${Math.floor(h / 24)} d`;
+  if (h < 24) return tr('ago.hour', { n: h });
+  return tr('ago.day', { n: Math.floor(h / 24) });
 }
 export function timeAgo(unix) {
   if (!unix) return '';
@@ -161,6 +174,7 @@ export const icon = {
   sun: (s = 18) => svg(s, '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"/>'),
   moon: (s = 18) => svg(s, '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>'),
   sliders: (s = 18) => svg(s, '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>'),
+  filter: (s = 18) => svg(s, '<path d="M3 5h18l-7 8.5V19l-4-2v-3.5z"/>'),
   search: (s = 18) => svg(s, '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'),
   back: (s = 16) => svg(s, '<path d="M19 12H5M12 19l-7-7 7-7"/>'),
   out: (s = 15) => svg(s, '<path d="M7 17 17 7M7 7h10v10"/>'),
@@ -193,4 +207,28 @@ export function toast(msg, isErr = false) {
   t.className = 'toast show' + (isErr ? ' err' : '');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.className = 'toast' + (isErr ? ' err' : '')), 2800);
+}
+
+// --- Fechas para el detalle (formato según el idioma de la app) ---------------------------------
+
+// Fecha que puede ser parcial: "2027" -> 2027 · "2027-01" -> enero de 2027 · "2027-01-10" -> 10 ene 2027.
+export function fmtPartialDate(s, lang) {
+  const m = /^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?/.exec(s || '');
+  if (!m) return '';
+  const [, y, mo, d] = m;
+  if (!mo) return y;
+  const date = new Date(Date.UTC(+y, +mo - 1, d ? +d : 1));
+  const opts = d ? { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' } : { month: 'long', year: 'numeric', timeZone: 'UTC' };
+  return new Intl.DateTimeFormat(lang, opts).format(date);
+}
+
+// Fecha y hora locales de un momento (segundos Unix).
+export function fmtDateTime(unix, lang) {
+  return new Intl.DateTimeFormat(lang, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(unix * 1000));
+}
+
+// Día de la semana y hora locales de un horario semanal.
+export function weekdayTime(unix, lang) {
+  const d = new Date(unix * 1000);
+  return { day: new Intl.DateTimeFormat(lang, { weekday: 'long' }).format(d), time: new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' }).format(d) };
 }

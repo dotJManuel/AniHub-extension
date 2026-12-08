@@ -8,6 +8,7 @@
 
 import { ANILIST, MAL, DEFAULT_CLIENT_IDS } from '../config.js';
 import * as storage from './storage.js';
+import { tr } from '../i18n.js';
 
 export function redirectUri() {
   // https://<extension-id>.chromiumapp.org/
@@ -48,7 +49,7 @@ function launch(url) {
   return new Promise((resolve, reject) => {
     chrome.identity.launchWebAuthFlow({ url, interactive: true }, (responseUrl) => {
       if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
-      if (!responseUrl) return reject(new Error('Login cancelado'));
+      if (!responseUrl) return reject(new Error(tr('err.loginCancelled')));
       resolve(responseUrl);
     });
   });
@@ -58,7 +59,7 @@ function launch(url) {
 
 export async function loginAnilist() {
   const { anilist: clientId } = await getClientIds();
-  if (!clientId) throw new Error('Falta el Client ID de AniList (configúralo en Opciones).');
+  if (!clientId) throw new Error(tr('err.noAniListId'));
 
   // Implicit grant: AniList toma el Redirect URL de la configuración de la app.
   // Pasarlo como parámetro hace que AniList devuelva un error JSON y
@@ -70,7 +71,7 @@ export async function loginAnilist() {
   const hash = responseUrl.split('#')[1] || '';
   const params = new URLSearchParams(hash);
   const token = params.get('access_token');
-  if (!token) throw new Error('AniList no devolvió un token.');
+  if (!token) throw new Error(tr('err.noAniListToken'));
   await storage.setAnilistToken(token);
   return true;
 }
@@ -79,7 +80,7 @@ export async function loginAnilist() {
 
 export async function loginMal() {
   const { mal: clientId, malSecret, malWorker } = await getClientIds();
-  if (!clientId) throw new Error('Falta el Client ID de MyAnimeList (configúralo en config.js).');
+  if (!clientId) throw new Error(tr('err.noMalId'));
 
   const verifier = randomString(96); // PKCE plain: challenge === verifier
   const nonce = randomString(16);
@@ -102,7 +103,7 @@ export async function loginMal() {
     if (frag.get('state') !== nonce) throw new Error('State de OAuth no coincide (posible CSRF).');
     if (frag.get('error')) throw new Error(`MyAnimeList: ${frag.get('error')}`);
     const access_token = frag.get('access_token');
-    if (!access_token) throw new Error('MyAnimeList no devolvió un token.');
+    if (!access_token) throw new Error(tr('err.noMalToken'));
 
     await storage.setMalTokens({
       access_token,
@@ -123,7 +124,7 @@ export async function loginMal() {
   const query = new URLSearchParams((responseUrl.split('?')[1] || '').split('#')[0]);
   if (query.get('state') !== nonce) throw new Error('State de OAuth no coincide (posible CSRF).');
   const code = query.get('code');
-  if (!code) throw new Error('MyAnimeList no devolvió un code.');
+  if (!code) throw new Error(tr('err.noMalCode'));
 
   const body = new URLSearchParams({
     client_id: clientId,
@@ -185,11 +186,11 @@ export async function refreshMal() {
 // Devuelve un access_token de MAL válido (renueva si está por expirar).
 export async function ensureMalToken() {
   const { malToken, malExpires } = await storage.get(['malToken', 'malExpires']);
-  if (!malToken) throw new Error('No autenticado en MyAnimeList.');
+  if (!malToken) throw new Error(tr('err.notAuthMal'));
   // Renueva con 1 día de margen.
   if (malExpires && Date.now() > malExpires - 24 * 60 * 60 * 1000) {
     const ok = await refreshMal();
-    if (!ok) throw new Error('La sesión de MyAnimeList expiró. Vuelve a conectar.');
+    if (!ok) throw new Error(tr('err.malExpired'));
     const { malToken: fresh } = await storage.get('malToken');
     return fresh;
   }
