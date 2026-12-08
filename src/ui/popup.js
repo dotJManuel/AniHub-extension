@@ -5,7 +5,7 @@ import {
   displayScore, behindOf, nextTime, shortCountdown, fmtPartialDate, fmtDateTime, weekdayTime, longCountdown, timeAgo, cleanSynopsis, hue, icon, logoHtml, toast,
 } from './common.js';
 import {
-  addDays, averageImageColor, barsOnDay, capWeek, dayKey, diffDays, distinctColors, episodesOn, hashColor, inkFor, lastDay, layoutWeek, monthWeeks, parseDay, tuneColor, weekStart,
+  addDays, averageImageColor, barsOnDay, capWeek, dayKey, diffDays, distinctColors, episodesOn, hashColor, inkFor, lastDay, layoutWeek, monthWeeks, weekItems, parseDay, tuneColor, weekStart,
 } from '../lib/calendar.js';
 
 // Cada sitio es independiente: la lista, el detalle y el guardado usan solo el sitio activo.
@@ -952,18 +952,18 @@ function calendarView() {
   if (month) {
     const dow = Array.from({ length: 7 }, (_, i) => fmt(addDays(new Date(2024, 0, 1), i), { weekday: 'short' }).replace('.', '').toUpperCase());
     const weeks = monthWeeks(C.year, C.month).map((ws) => {
-      const { bars, all, lanes, more } = capWeek(layoutWeek(entries, ws), CAL_MAX_LANES);
+      const { bars, all, lanes, more } = capWeek(layoutWeek(weekItems(entries, ws), ws), CAL_MAX_LANES);
       const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i))
         .map((d) => {
           const k = dayKey(d);
           const n = episodesOn(entries, d).length;
-          return `<button class="cal-day${k === C.sel ? ' sel' : ''}${d.getMonth() !== C.month ? ' out' : ''}" data-act="cal-day" data-v="${k}" aria-pressed="${k === C.sel}" aria-label="${esc(fmt(d, { dateStyle: 'full' }))}${n ? ` · ${n} EP` : ''}"><span class="cal-num${k === today ? ' today' : ''}">${d.getDate()}</span>${n ? `<span class="cal-n mono">${n}</span>` : ''}</button>`;
+          return `<button class="cal-day${k === C.sel ? ' sel' : ''}${d.getMonth() !== C.month ? ' out' : ''}" data-act="cal-day" data-v="${k}" aria-pressed="${k === C.sel}" aria-label="${esc(fmt(d, { dateStyle: 'full' }))}${n ? ` · ${n} EP` : ''}"><span class="cal-num${k === today ? ' today' : ''}">${d.getDate()}</span></button>`;
         })
         .join('');
       const barHtml = bars
         .map((b) => {
           const e = b.entry;
-          let label = e.kind === 'season' ? `${e.title} · ${approxText(e.approx)}` : e.kind === 'plan' && !b.contL ? `${tr('cal.premiere')} · ${e.title}` : e.title;
+          let label = e.epLabel ? `${e.title} · ${e.epLabel}` : e.kind === 'season' ? `${e.title} · ${approxText(e.approx)}` : e.kind === 'plan' && !b.contL ? `${tr('cal.premiere')} · ${e.title}` : e.title;
           return `<span class="cal-bar" style="${calBarStyle(b)}" title="${esc(label)}">${esc(label)}</span>`;
         })
         .join('');
