@@ -242,3 +242,76 @@ export async function averageImageColor(url) {
     return null;
   }
 }
+
+// --- Colores distintos entre sí ------------------------------------------------------
+// Muchas portadas de AniList comparten tono (naranjas, azules…). Se parte del color de cada anime y,
+// si ya hay otro con un tono muy parecido, se gira el tono lo mínimo necesario (hasta ±90°) para que
+// se distingan. Orden: primero lo que está en emisión (lo más visible), luego estrenos, por fecha.
+export function distinctColors(items) {
+  const out = {};
+  const used = [];
+  const gap = Math.max(14, Math.min(32, 300 / Math.max(1, items.length)));
+  const dist = (x) =>
+    used.reduce((m, u) => {
+      const d = Math.abs(u - x) % 360;
+      return Math.min(m, d, 360 - d);
+    }, 360);
+  for (const it of items) {
+    const rgb = hexToRgb(tuneColor(it.color));
+    if (!rgb) {
+      out[it.key] = it.color;
+      continue;
+    }
+    const [h, s0, l] = rgbToHsl(...rgb);
+    const s = Math.max(s0, 0.55); // portadas casi grises: se les da algo de color
+    let best = h;
+    let bestD = -1;
+    for (let i = 0; i <= 24; i++) {
+      const x = (h + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 7.5 + 360) % 360;
+      const d = dist(x);
+      if (d >= gap) {
+        best = x;
+        break;
+      }
+      if (d > bestD) {
+        bestD = d;
+        best = x;
+      }
+    }
+    used.push(best);
+    out[it.key] = hslToHex(best, s, l);
+  }
+  return out;
+}
+
+// --- Semana con límite de filas ("+N", como Google Calendar) ---------------------------
+// Si una semana tiene más filas de barras que `max`, se muestran `max - 1` y la última fila queda
+// para "+N" por día (cuántas barras de ese día quedaron ocultas), o para la barra si solo falta una.
+export function capWeek(l, max) {
+  const more = Array(7).fill(0);
+  if (l.lanes <= max) return { bars: l.bars, all: l.bars, lanes: l.lanes, more };
+  const keep = max - 1;
+  const hidden = Array.from({ length: 7 }, () => []);
+  for (const b of l.bars) if (b.lane >= keep) for (let c = b.c0; c <= b.c1; c++) hidden[c].push(b);
+  // Como Google: si en un día solo queda oculta una barra, se muestra en la última fila en vez de "+1".
+  const bars = l.bars.filter((b) => b.lane < keep);
+  let seg = null;
+  for (let c = 0; c < 7; c++) {
+    const one = hidden[c].length === 1 ? hidden[c][0] : null;
+    if (one && seg && seg.entry === one.entry && seg.c1 === c - 1) seg.c1 = c;
+    else {
+      if (seg) bars.push(seg);
+      seg = one ? { ...one, c0: c, c1: c, lane: keep } : null;
+    }
+    if (!one) more[c] = hidden[c].length;
+  }
+  if (seg) bars.push(seg);
+  // Bordes: el tramo sigue (‹ ›) si no es el inicio/fin real de la barra dentro de la semana.
+  for (const b of bars) {
+    if (b.lane !== keep) continue;
+    const orig = l.bars.find((x) => x.entry === b.entry);
+    b.contL = orig.contL || b.c0 > orig.c0;
+    b.contR = orig.contR || b.c1 < orig.c1;
+  }
+  return { bars, all: l.bars, lanes: max, more };
+}

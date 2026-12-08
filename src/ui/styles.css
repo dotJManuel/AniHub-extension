@@ -392,6 +392,8 @@ a.nrow:hover { border-color: var(--mu); color: var(--tx); }
 .cal-num.today { background: var(--ac); color: var(--on-ac); }
 .cal-n { font-size: 9px; color: var(--mu); padding-top: 4px; }
 .cal-bars { position: relative; pointer-events: none; padding: 28px 2px 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-auto-rows: 14px; row-gap: 2px; }
+/* "+N": barras del día que no caben; al tocar el día salen todas en la lista de abajo */
+.cal-more { align-self: center; padding: 0 5px; font-size: 9.5px; font-weight: 600; line-height: 14px; color: var(--mu); white-space: nowrap; overflow: hidden; }
 .cal-bar { height: 14px; margin: 0 1px; padding: 0 4px; font: 600 9.5px/12px 'Geist', sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; box-sizing: border-box; }
 
 .toast {

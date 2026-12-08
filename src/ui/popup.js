@@ -5,7 +5,7 @@ import {
   displayScore, behindOf, nextTime, shortCountdown, fmtPartialDate, fmtDateTime, weekdayTime, longCountdown, timeAgo, cleanSynopsis, hue, icon, logoHtml, toast,
 } from './common.js';
 import {
-  addDays, averageImageColor, dayKey, episodesOn, hashColor, inkFor, layoutWeek, monthWeeks, parseDay, tuneColor, weekStart,
+  addDays, averageImageColor, capWeek, dayKey, distinctColors, episodesOn, hashColor, inkFor, layoutWeek, monthWeeks, parseDay, tuneColor, weekStart,
 } from '../lib/calendar.js';
 
 // Cada sitio es independiente: la lista, el detalle y el guardado usan solo el sitio activo.
@@ -802,7 +802,21 @@ const calColors = (() => {
     return {};
   }
 })();
-const calColor = (e) => tuneColor(e.color || calColors[calKey(e)] || hashColor(calKey(e)));
+// Color base de cada anime (portada AniList o promedio de la portada en MAL) y luego tonos separados
+// para que no se parezcan entre sí. La paleta se recalcula cuando cambian los datos o los colores.
+let calPalette = { src: null, n: -1, map: {} };
+function calColor(e) {
+  const all = S.cal.data[S.source] || [];
+  const n = Object.keys(calColors).length;
+  if (calPalette.src !== all || calPalette.n !== n) {
+    const rank = { air: 0, plan: 1, season: 2 };
+    const list = [...all].sort((a, b) => rank[a.kind] - rank[b.kind] || a.start.localeCompare(b.start) || calKey(a).localeCompare(calKey(b)));
+    calPalette = { src: all, n, map: distinctColors(list.map((x) => ({ key: calKey(x), color: x.color || calColors[calKey(x)] || hashColor(calKey(x)) }))) };
+  }
+  return calPalette.map[calKey(e)] || tuneColor(e.color || hashColor(calKey(e)));
+}
+// Filas de barras visibles por semana en la vista Mes; con más, la última muestra "+N".
+const CAL_MAX_LANES = 4;
 const calShown = () => new Set(pref.get('calFilters', CAL_KINDS.join(',')).split(',').filter(Boolean));
 const calEntries = () => (S.cal.data[S.source] || []).filter((e) => calShown().has(e.kind));
 const hhmm = (unix) => new Intl.DateTimeFormat(currentLang(), { hour: '2-digit', minute: '2-digit' }).format(new Date(unix * 1000));
@@ -921,7 +935,7 @@ function calendarView() {
   if (month) {
     const dow = Array.from({ length: 7 }, (_, i) => fmt(addDays(new Date(2024, 0, 1), i), { weekday: 'short' }).replace('.', '').toUpperCase());
     const weeks = monthWeeks(C.year, C.month).map((ws) => {
-      const { bars, lanes } = layoutWeek(entries, ws);
+      const { bars, lanes, more } = capWeek(layoutWeek(entries, ws), CAL_MAX_LANES);
       const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i))
         .map((d) => {
           const k = dayKey(d);
@@ -936,7 +950,10 @@ function calendarView() {
           return `<span class="cal-bar" style="${calBarStyle(b)}" title="${esc(label)}">${esc(label)}</span>`;
         })
         .join('');
-      return `<div class="cal-week" style="--lanes:${lanes}"><div class="cal-days">${days}</div><div class="cal-bars">${barHtml}</div></div>`;
+      const moreHtml = more
+        .map((n, c) => (n ? `<span class="cal-more mono" style="grid-column:${c + 1};grid-row:${lanes}">${tr('cal.more', { n })}</span>` : ''))
+        .join('');
+      return `<div class="cal-week" style="--lanes:${lanes}"><div class="cal-days">${days}</div><div class="cal-bars">${barHtml}${moreHtml}</div></div>`;
     });
     const rows = calDayRows(entries, sel);
     body = `<div class="cal-grid"><div class="cal-dow">${dow.map((d) => `<span>${d}</span>`).join('')}</div>${weeks.join('')}</div>
