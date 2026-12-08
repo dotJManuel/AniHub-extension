@@ -189,14 +189,15 @@ export function tuneColor(hex) {
   const rgb = hexToRgb(hex);
   if (!rgb) return hex;
   const [h, s, l] = rgbToHsl(...rgb);
-  return hslToHex(h, Math.max(0.45, Math.min(0.85, s)), Math.max(0.5, Math.min(0.66, l)));
+  // Tonos apagados (poca saturación): que se distingan sin ser chillones.
+  return hslToHex(h, Math.max(0.22, Math.min(0.36, s)), Math.max(0.58, Math.min(0.66, l)));
 }
 
 // Color estable a partir del id cuando no hay color de portada.
 export function hashColor(key) {
   let h = 0;
   for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) % 360;
-  return hslToHex(h, 0.65, 0.6);
+  return hslToHex(h, 0.32, 0.62);
 }
 
 // Texto negro o blanco según la luminancia del fondo.
@@ -244,18 +245,14 @@ export async function averageImageColor(url) {
 }
 
 // --- Colores distintos entre sí ------------------------------------------------------
-// Muchas portadas de AniList comparten tono (naranjas, azules…). Se parte del color de cada anime y,
-// si ya hay otro con un tono muy parecido, se gira el tono lo mínimo necesario (hasta ±90°) para que
-// se distingan. Orden: primero lo que está en emisión (lo más visible), luego estrenos, por fecha.
-export function distinctColors(items) {
+// Muchas portadas de AniList comparten tono (naranjas, amarillos…). Se parte del color de cada anime y,
+// si otro que coincide en fechas (se ven juntos en el calendario) ya tiene un tono parecido, se gira el
+// tono lo mínimo necesario (hasta ±150°). Los que nunca coinciden pueden repetir color sin problema.
+// Orden: primero lo que está en emisión (lo más visible), luego estrenos, por fecha.
+const HUE_GAP = 30;
+export function distinctColors(items {
   const out = {};
-  const used = [];
-  const gap = Math.max(14, Math.min(32, 300 / Math.max(1, items.length)));
-  const dist = (x) =>
-    used.reduce((m, u) => {
-      const d = Math.abs(u - x) % 360;
-      return Math.min(m, d, 360 - d);
-    }, 360);
+  const done = [];
   for (const it of items) {
     const rgb = hexToRgb(tuneColor(it.color));
     if (!rgb) {
@@ -263,13 +260,19 @@ export function distinctColors(items) {
       continue;
     }
     const [h, s0, l] = rgbToHsl(...rgb);
-    const s = Math.max(s0, 0.55); // portadas casi grises: se les da algo de color
+    const s = Math.max(s0, 0.26); // portadas casi grises: se les da algo de color (sin ser intenso)
+    const near = done.filter((d) => d.from <= it.to && it.from <= d.to).map((d) => d.h);
+    const dist = (x) =>
+      near.reduce((m, u) => {
+        const d = Math.abs(u - x) % 360;
+        return Math.min(m, d, 360 - d);
+      }, 360);
     let best = h;
     let bestD = -1;
-    for (let i = 0; i <= 24; i++) {
+    for (let i = 0; i <= 40; i++) {
       const x = (h + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 7.5 + 360) % 360;
       const d = dist(x);
-      if (d >= gap) {
+      if (d >= HUE_GAP) {
         best = x;
         break;
       }
@@ -278,7 +281,7 @@ export function distinctColors(items) {
         best = x;
       }
     }
-    used.push(best);
+    done.push({ h: best, from: it.from, to: it.to });
     out[it.key] = hslToHex(best, s, l);
   }
   return out;
