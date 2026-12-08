@@ -5,7 +5,7 @@ import {
   displayScore, behindOf, nextTime, shortCountdown, fmtPartialDate, fmtDateTime, weekdayTime, longCountdown, timeAgo, cleanSynopsis, hue, icon, logoHtml, toast,
 } from './common.js';
 import {
-  addDays, averageImageColor, capWeek, dayKey, distinctColors, episodesOn, hashColor, inkFor, lastDay, layoutWeek, monthWeeks, parseDay, tuneColor, weekStart,
+  addDays, averageImageColor, barsOnDay, capWeek, dayKey, diffDays, distinctColors, episodesOn, hashColor, inkFor, lastDay, layoutWeek, monthWeeks, parseDay, tuneColor, weekStart,
 } from '../lib/calendar.js';
 
 // Cada sitio es independiente: la lista, el detalle y el guardado usan solo el sitio activo.
@@ -60,6 +60,7 @@ const S = {
     loading: false,
     error: null,
     scroll: 0,
+    moreDay: null, // día cuyo "+N" está abierto (lista de todo lo que hay ese día)
   },
 };
 
@@ -890,6 +891,13 @@ function calDayRows(entries, day) {
   return [...eps, ...starts];
 }
 
+// Fila de la lista "+N": qué es cada barra (en emisión con su progreso, estreno o temporada).
+function calBarRow(e) {
+  if (e.kind === 'air') return { e, time: '', meta: `${tr('cal.fAir').toUpperCase()} · EP ${e.progress}${e.episodes ? `/${e.episodes}` : ''}` };
+  if (e.kind === 'plan') return { e, time: '', meta: `${tr('cal.premiere').toUpperCase()} · ${fmtPartialDate(e.start, currentLang()).toUpperCase()}` };
+  return { e, time: '', meta: `${approxText(e.approx).toUpperCase()} ${tr('info.approx').toUpperCase()}` };
+}
+
 const calRowHtml = (r) => `<button class="cal-row" data-act="cal-open" data-id="${r.e.id}">
     <span class="cal-stripe" style="background:${calColor(r.e)}"></span>
     <span class="cal-row-main"><span class="cal-row-title">${esc(r.e.title)}</span><span class="cal-row-meta mono">${esc(r.meta)}</span></span>
@@ -944,7 +952,7 @@ function calendarView() {
   if (month) {
     const dow = Array.from({ length: 7 }, (_, i) => fmt(addDays(new Date(2024, 0, 1), i), { weekday: 'short' }).replace('.', '').toUpperCase());
     const weeks = monthWeeks(C.year, C.month).map((ws) => {
-      const { bars, lanes, more } = capWeek(layoutWeek(entries, ws), CAL_MAX_LANES);
+      const { bars, all, lanes, more } = capWeek(layoutWeek(entries, ws), CAL_MAX_LANES);
       const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i))
         .map((d) => {
           const k = dayKey(d);
@@ -960,9 +968,20 @@ function calendarView() {
         })
         .join('');
       const moreHtml = more
-        .map((n, c) => (n ? `<span class="cal-more mono" style="grid-column:${c + 1};grid-row:${lanes}">${tr('cal.more', { n })}</span>` : ''))
+        .map((n, c) => {
+          if (!n) return '';
+          const k = dayKey(addDays(ws, c));
+          const open = C.moreDay === k;
+          return `<button class="cal-more mono${open ? ' on' : ''}" style="grid-column:${c + 1};grid-row:${lanes}" data-act="cal-more" data-v="${k}" aria-expanded="${open}" title="${esc(tr('cal.moreAria', { n }))}">${tr('cal.more', { n })}</button>`;
+        })
         .join('');
-      return `<div class="cal-week" style="--lanes:${lanes}"><div class="cal-days">${days}</div><div class="cal-bars">${barHtml}${moreHtml}</div></div>`;
+      // "+N" abierto en esta semana: lista de TODO lo que hay ese día (lo visible y lo oculto), justo debajo.
+      const openCol = C.moreDay ? diffDays(parseDay(C.moreDay), ws) : -1;
+      const panel =
+        openCol >= 0 && openCol <= 6
+          ? `<div class="cal-more-panel"><div class="cal-more-head"><span class="lbl mono">// ${esc(fmt(parseDay(C.moreDay), { weekday: 'long', day: 'numeric', month: 'long' }).toUpperCase())}</span><button class="ibtn sm" data-act="cal-more" data-v="${C.moreDay}" aria-label="${tr('cal.close')}">${icon.close(14)}</button></div><div class="cal-list">${barsOnDay(all, openCol).map((b) => calRowHtml(calBarRow(b.entry))).join('')}</div></div>`
+          : '';
+      return `<div class="cal-week" style="--lanes:${lanes}"><div class="cal-days">${days}</div><div class="cal-bars">${barHtml}${moreHtml}</div></div>${panel}`;
     });
     const rows = calDayRows(entries, sel);
     body = `<div class="cal-grid"><div class="cal-dow">${dow.map((d) => `<span>${d}</span>`).join('')}</div>${weeks.join('')}</div>
@@ -1169,6 +1188,7 @@ document.addEventListener('click', async (ev) => {
         const d = new Date(S.cal.year, S.cal.month + n, 1);
         S.cal.year = d.getFullYear();
         S.cal.month = d.getMonth();
+        S.cal.moreDay = null;
       } else {
         S.cal.sel = dayKey(addDays(parseDay(S.cal.sel), 7 * n));
       }
@@ -1183,7 +1203,13 @@ document.addEventListener('click', async (ev) => {
       renderView();
       break;
     }
+    case 'cal-more':
+      S.cal.moreDay = S.cal.moreDay === v ? null : v;
+      if (S.cal.moreDay) S.cal.sel = v;
+      renderView();
+      break;
     case 'cal-day':
+      S.cal.moreDay = null;
       S.cal.sel = v;
       renderView();
       if (S.cal.mode === 'agenda') $(`#cal-${v}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });

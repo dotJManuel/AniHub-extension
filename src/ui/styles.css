@@ -393,7 +393,15 @@ a.nrow:hover { border-color: var(--mu); color: var(--tx); }
 .cal-n { font-size: 9px; color: var(--mu); padding-top: 4px; }
 .cal-bars { position: relative; pointer-events: none; padding: 28px 2px 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-auto-rows: 14px; row-gap: 2px; }
 /* "+N": barras del día que no caben; al tocar el día salen todas en la lista de abajo */
-.cal-more { align-self: center; padding: 0 5px; font-size: 9.5px; font-weight: 600; line-height: 14px; color: var(--mu); white-space: nowrap; overflow: hidden; }
+.cal-more { pointer-events: auto; align-self: center; margin: 0 1px; padding: 0 5px; height: 14px; border: 0; border-radius: 4px; background: transparent; font: 600 9.5px/14px 'Geist Mono', monospace; color: var(--blue); text-align: left; white-space: nowrap; overflow: hidden; cursor: pointer; }
+.cal-more:hover, .cal-more.on { background: var(--sf2); color: var(--tx); }
+/* Lista que abre "+N": todo lo que hay ese día, justo debajo de su semana */
+.cal-more-panel { padding: 8px 10px 10px; border-top: 1px solid var(--ln); background: var(--sf2); }
+.cal-more-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
+.cal-more-head .lbl { font-size: 10px; color: var(--mu); }
+.cal-more-head .ibtn { width: 26px; height: 26px; border: 0; background: transparent; color: var(--mu); }
+.cal-more-panel .cal-list { margin-top: 4px; }
+.cal-more-panel .cal-row { background: var(--sf); }
 .cal-bar { height: 14px; margin: 0 1px; padding: 0 4px; font: 600 9.5px/12px 'Geist', sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; box-sizing: border-box; }
 
 .toast {
