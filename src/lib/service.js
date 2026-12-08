@@ -99,6 +99,11 @@ export async function getUser(service) {
   return { name: user?.name || '', lastSync };
 }
 
+// Calendario: animes en emisión que veo y planeados sin estrenar (solo del sitio indicado).
+export async function getCalendar(service) {
+  return providerOf(service).getCalendar();
+}
+
 // Buscador global: una página (12) de resultados de un tipo, solo en el sitio indicado.
 export async function searchPage({ service, q, type, page }) {
   return providerOf(service).searchPage(q, type, page);

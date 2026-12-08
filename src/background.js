@@ -47,6 +47,9 @@ const handlers = {
   async SEARCH({ service: svc, q, type, page }) {
     return service.searchPage({ service: svc, q, type, page });
   },
+  async GET_CALENDAR({ service: svc }) {
+    return service.getCalendar(svc);
+  },
   async GET_UNREAD() {
     return service.getUnreadCount();
   },

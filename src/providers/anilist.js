@@ -2,6 +2,7 @@
 import { ANILIST, STATUS } from '../config.js';
 import * as storage from '../lib/storage.js';
 import { tr } from '../i18n.js';
+import { toCalEntry } from '../lib/calendar.js';
 
 const FROM_ANI = {
   CURRENT: STATUS.WATCHING,
@@ -136,6 +137,72 @@ export async function getByStatus(type, status) {
 }
 
 export const getCurrent = (type) => getByStatus(type, 'WATCHING');
+
+// --- Calendario: viendo + en emisión y planeados sin estrenar ---------------------------------
+
+const CAL_QUERY = `
+query ($userId: Int, $chunk: Int) {
+  MediaListCollection(userId: $userId, type: ANIME, status_in: [CURRENT, REPEATING, PLANNING], chunk: $chunk, perChunk: 500) {
+    hasNextChunk
+    lists {
+      entries {
+        progress
+        status
+        media {
+          id status episodes format duration source(version: 3) season seasonYear
+          startDate { year month day }
+          endDate { year month day }
+          nextAiringEpisode { episode airingAt }
+          title { userPreferred }
+          coverImage { medium color }
+        }
+      }
+    }
+  }
+}`;
+
+export async function getCalendar() {
+  const viewer = await getViewer();
+  const seen = new Set();
+  const out = [];
+  for (let chunk = 1; chunk <= 20; chunk++) {
+    const data = await gql(CAL_QUERY, { userId: viewer.id, chunk });
+    const col = data.MediaListCollection;
+    for (const list of col?.lists || []) {
+      for (const e of list.entries) {
+        const m = e.media;
+        if (seen.has(m.id) || (m.status !== 'RELEASING' && m.status !== 'NOT_YET_RELEASED')) continue;
+        seen.add(m.id);
+        const n = m.nextAiringEpisode;
+        const entry = toCalEntry({
+          provider: 'anilist',
+          id: m.id,
+          title: m.title.userPreferred,
+          image: m.coverImage?.medium || '',
+          color: m.coverImage?.color || null,
+          listStatus: FROM_ANI[e.status] || STATUS.WATCHING,
+          media: m.status,
+          startDate: fuzzyPartial(m.startDate),
+          endDate: fuzzyPartial(m.endDate),
+          season: m.season && m.seasonYear ? { season: m.season, year: m.seasonYear } : null,
+          episodes: m.episodes ?? null,
+          progress: e.progress || 0,
+          slotAt: n?.airingAt ?? null,
+          slotEp: n?.episode ?? null,
+          // AniList anuncia el horario exacto del episodio 1.
+          premiereAt: m.status === 'NOT_YET_RELEASED' && n?.episode === 1 ? n.airingAt : null,
+          premiereExact: true,
+          format: m.format ? String(m.format).replace(/_/g, ' ') : '',
+          duration: m.duration ?? null,
+          source: m.source ? String(m.source).replace(/_/g, ' ').toLowerCase() : '',
+        });
+        if (entry) out.push(entry);
+      }
+    }
+    if (!col?.hasNextChunk) break;
+  }
+  return out;
+}
 
 // Escribe progreso/estado en AniList.
 export async function save(mediaId, { progress, status }) {

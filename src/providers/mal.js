@@ -3,6 +3,7 @@ import { MAL, STATUS } from '../config.js';
 import { ensureMalToken } from '../lib/auth.js';
 import { tr } from '../i18n.js';
 import { jstToUnix, nextBroadcastAt } from '../lib/broadcast.js';
+import { toCalEntry } from '../lib/calendar.js';
 
 const FROM_MAL = {
   watching: STATUS.WATCHING,
@@ -101,6 +102,52 @@ export async function getByStatus(type, status) {
 }
 
 export const getCurrent = (type) => getByStatus(type, 'WATCHING');
+
+// --- Calendario: viendo + en emisión y planeados sin estrenar ---------------------------------
+
+const CAL_FIELDS =
+  'list_status,num_episodes,status,main_picture,start_date,end_date,start_season,broadcast,media_type,source,average_episode_duration';
+
+export async function getCalendar() {
+  const out = [];
+  for (const malStatus of ['watching', 'plan_to_watch']) {
+    for (let offset = 0; offset < 5000; offset += 1000) {
+      const data = await apiFetch(`/users/@me/animelist?status=${malStatus}&limit=1000&offset=${offset}&nsfw=true&fields=${CAL_FIELDS}`);
+      for (const row of data.data || []) {
+        const n = row.node;
+        if (n.status !== 'currently_airing' && n.status !== 'not_yet_aired') continue;
+        const ls = row.list_status || {};
+        const airing = n.status === 'currently_airing';
+        // MAL no da el horario del ep. 1: fecha de estreno + hora de emisión (JST) como estimación.
+        const premiereAt = airing ? null : jstToUnix(n.start_date, n.broadcast?.start_time);
+        const entry = toCalEntry({
+          provider: 'mal',
+          id: n.id,
+          title: n.title,
+          image: n.main_picture?.medium || n.main_picture?.large || '',
+          color: null,
+          listStatus: FROM_MAL[ls.status] || STATUS.WATCHING,
+          media: humanStatus(n.status),
+          startDate: n.start_date || '',
+          endDate: n.end_date || '',
+          season: n.start_season ? { season: n.start_season.season, year: n.start_season.year } : null,
+          episodes: n.num_episodes || null,
+          progress: ls.num_episodes_watched || 0,
+          slotAt: airing ? nextBroadcastAt(n.broadcast) : premiereAt,
+          slotEp: airing ? null : premiereAt ? 1 : null,
+          premiereAt,
+          premiereExact: false,
+          format: n.media_type ? String(n.media_type).replace(/_/g, ' ').toUpperCase() : '',
+          duration: n.average_episode_duration ? Math.round(n.average_episode_duration / 60) : null,
+          source: n.source ? String(n.source).replace(/_/g, ' ') : '',
+        });
+        if (entry) out.push(entry);
+      }
+      if (!data.paging?.next) break;
+    }
+  }
+  return out;
+}
 
 // Escribe progreso/estado en MAL.
 export async function save(id, type, { progress, status }) {

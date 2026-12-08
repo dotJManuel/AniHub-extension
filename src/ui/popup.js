@@ -4,6 +4,9 @@ import {
   $, $$, esc, pref, applyTheme, toggleTheme, resolveTheme, pad2, fmtNum, slugify, normalize, initials, coverBg,
   displayScore, behindOf, nextTime, shortCountdown, fmtPartialDate, fmtDateTime, weekdayTime, longCountdown, timeAgo, cleanSynopsis, hue, icon, logoHtml, toast,
 } from './common.js';
+import {
+  addDays, averageImageColor, dayKey, episodesOn, hashColor, inkFor, layoutWeek, monthWeeks, parseDay, tuneColor, weekStart,
+} from '../lib/calendar.js';
 
 // Cada sitio es independiente: la lista, el detalle y el guardado usan solo el sitio activo.
 const SITE = { mal: 'MyAnimeList', anilist: 'AniList' };
@@ -47,6 +50,17 @@ const S = {
   menuOpen: false,
   lstatus: LIST_STATUSES.includes(pref.get('activeStatus')) ? pref.get('activeStatus') : 'WATCHING',
   shown: PAGE,
+  // Calendario: modo (agenda por semana | mes), día seleccionado, mes visible y entradas por sitio.
+  cal: {
+    mode: pref.get('calMode', 'agenda') === 'month' ? 'month' : 'agenda',
+    sel: dayKey(new Date()),
+    year: new Date().getFullYear(),
+    month: new Date().getMonth(),
+    data: {},
+    loading: false,
+    error: null,
+    scroll: 0,
+  },
 };
 
 // La lista "viendo" conserva su clave de siempre (el sitio); el resto cuelga de ella (sitio:estado).
@@ -71,6 +85,7 @@ function actionsHtml() {
   return `<div class="hdr-row" style="gap:8px">
     <button class="ibtn${S.syncing ? ' spin' : ''}" data-act="sync" aria-label="${tr('hdr.sync')}" title="${tr('hdr.sync')}">${icon.refresh()}</button>
     <button class="ibtn" data-act="search" aria-label="${tr('nav.search')}" title="${tr('nav.search')}">${icon.search()}</button>
+    <button class="ibtn" data-act="calendar" aria-label="${tr('nav.calendar')}" title="${tr('nav.calendar')}">${icon.calendar()}</button>
     ${S.status.anilist ? `<button class="ibtn" data-act="notifs" aria-label="${tr('hdr.notifications')}" title="${tr('hdr.notifications')}">${icon.bell()}${S.unread > 0 ? '<span class="dot"></span>' : ''}</button>` : ''}
     <button class="ibtn" data-act="theme" aria-label="${tr('hdr.theme')}" title="${tr('hdr.theme')}">${resolveTheme() === 'dark' ? icon.sun() : icon.moon()}</button>
     <button class="ibtn" data-act="options" aria-label="${tr('nav.settings')}" title="${tr('nav.settings')}">${icon.sliders()}</button>
@@ -99,15 +114,18 @@ function renderHeader() {
       ? '~/activity'
       : S.view === 'search'
         ? `~/search/${slug}`
-        : `~/${S.detail?.type || 'anime'}/${S.detail?.d ? slugify(S.detail.d.title) : '…'}`;
-  const backLabel = S.view === 'detail' && S.detail?.from === 'search' ? tr('back.search') : tr('back.list');
+        : S.view === 'calendar'
+          ? `~/calendar/${slug}`
+          : `~/${S.detail?.type || 'anime'}/${S.detail?.d ? slugify(S.detail.d.title) : '…'}`;
+  const from = S.view === 'detail' ? S.detail?.from : null;
+  const backLabel = from === 'search' ? tr('back.search') : from === 'calendar' ? tr('back.calendar') : tr('back.list');
   hdr.innerHTML = `<div class="hdr-row">
     <button class="btn" data-act="back">${icon.back()} ${backLabel}</button>
     <span class="route-path">${esc(path)}</span>
     <span class="grow"></span>
     ${S.view === 'detail' ? `<span class="pill" title="${tr('sourceTitle')}">${SITE[S.detail.svc]}</span>` : ''}
     <button class="ibtn" data-act="theme" aria-label="${tr('hdr.theme')}" title="${tr('hdr.theme')}">${resolveTheme() === 'dark' ? icon.sun() : icon.moon()}</button>
-  </div>${S.view === 'search' ? segHtml() : ''}`;
+  </div>${S.view === 'search' || S.view === 'calendar' ? segHtml() : ''}`;
 }
 
 function render() {
@@ -123,6 +141,7 @@ function renderView() {
   if (S.view === 'list') view.innerHTML = listView();
   else if (S.view === 'detail') view.innerHTML = detailView();
   else if (S.view === 'search') view.innerHTML = searchView();
+  else if (S.view === 'calendar') view.innerHTML = calendarView();
   else view.innerHTML = notifsView();
   if (S.view === 'list') renderGroups();
   if (S.view === 'search') renderResults();
@@ -770,6 +789,208 @@ function notifsView() {
     </div>`;
 }
 
+// --- Calendario --------------------------------------------------------------------
+// Viendo + en emisión (barras inicio → fin y episodios semanales) y planeados sin estrenar
+// (fecha exacta, o el inicio de su temporada si solo se sabe eso). Solo del sitio activo.
+
+const CAL_KINDS = ['air', 'plan', 'season'];
+const calKey = (e) => `${e.provider}:${e.id}`;
+const calColors = (() => {
+  try {
+    return JSON.parse(localStorage.getItem('calColors') || '{}');
+  } catch {
+    return {};
+  }
+})();
+const calColor = (e) => tuneColor(e.color || calColors[calKey(e)] || hashColor(calKey(e)));
+const calShown = () => new Set(pref.get('calFilters', CAL_KINDS.join(',')).split(',').filter(Boolean));
+const calEntries = () => (S.cal.data[S.source] || []).filter((e) => calShown().has(e.kind));
+const hhmm = (unix) => new Intl.DateTimeFormat(currentLang(), { hour: '2-digit', minute: '2-digit' }).format(new Date(unix * 1000));
+const approxText = (a) => (/^\d{4}-\d{2}$/.test(a) ? fmtPartialDate(a, currentLang()) : a);
+
+function openCalendar() {
+  S.view = 'calendar';
+  render();
+  if (!S.cal.data[S.source]) loadCalendar();
+}
+
+async function loadCalendar(force = false) {
+  const svc = S.source;
+  if (!force && S.cal.data[svc]) return;
+  S.cal.loading = true;
+  S.cal.error = null;
+  if (S.view === 'calendar') renderView();
+  try {
+    S.cal.data[svc] = await send('GET_CALENDAR', { service: svc });
+  } catch (e) {
+    S.cal.error = e.message;
+  }
+  S.cal.loading = false;
+  if (S.view === 'calendar' && S.source === svc) renderView();
+  fillCalColors(S.cal.data[svc] || []);
+}
+
+// MAL no da color: se toma el promedio de la portada (una vez por título, en caché).
+const calColorFailed = new Set();
+async function fillCalColors(entries) {
+  const missing = entries.filter((e) => !e.color && e.image && !calColors[calKey(e)] && !calColorFailed.has(calKey(e)));
+  if (!missing.length) return;
+  for (let i = 0; i < missing.length; i += 4) {
+    const part = missing.slice(i, i + 4);
+    const res = await Promise.all(part.map((e) => averageImageColor(e.image)));
+    // Solo se guarda el color real; si la portada falla se usa el de respaldo sin cachearlo (se reintenta al volver a abrir el popup).
+    part.forEach((e, j) => (res[j] ? (calColors[calKey(e)] = res[j]) : calColorFailed.add(calKey(e))));
+  }
+  try {
+    localStorage.setItem('calColors', JSON.stringify(calColors));
+  } catch {
+    /* sin espacio */
+  }
+  if (S.view === 'calendar') renderView();
+}
+
+// Filas (episodios y estrenos) de un día.
+function calDayRows(entries, day) {
+  const key = dayKey(day);
+  const eps = episodesOn(entries, day).map((h) => ({
+    e: h.entry,
+    time: hhmm(h.at),
+    meta: `${h.ep != null ? `EP ${h.approx ? '~' : ''}${h.ep}` : 'EP'}${h.last ? ` · ${h.approx || h.entry.endEstimated ? tr('cal.lastApprox') : tr('cal.lastEp')}` : ''}`,
+  }));
+  const starts = entries
+    .filter((e) => e.kind !== 'air' && e.start === key)
+    .map((e) => ({
+      e,
+      time: e.kind === 'season' ? '~' : e.premiereAt ? hhmm(e.premiereAt) : tr('cal.allDay'),
+      meta: e.kind === 'season' ? `${approxText(e.approx).toUpperCase()} ${tr('info.approx').toUpperCase()}` : tr('cal.premiere').toUpperCase(),
+    }));
+  return [...eps, ...starts];
+}
+
+const calRowHtml = (r) => `<button class="cal-row" data-act="cal-open" data-id="${r.e.id}">
+    <span class="cal-stripe" style="background:${calColor(r.e)}"></span>
+    <span class="cal-row-main"><span class="cal-row-title">${esc(r.e.title)}</span><span class="cal-row-meta mono">${esc(r.meta)}</span></span>
+    <span class="cal-row-time mono">${esc(r.time)}</span>
+  </button>`;
+
+function calBarStyle(b) {
+  const c = calColor(b.entry);
+  const r = `${b.contL ? 0 : 4}px ${b.contR ? 0 : 4}px ${b.contR ? 0 : 4}px ${b.contL ? 0 : 4}px`;
+  const base = `grid-column:${b.c0 + 1} / span ${b.c1 - b.c0 + 1};grid-row:${b.lane + 1};border-radius:${r};`;
+  if (b.entry.kind === 'air') return `${base}background:${c};color:${inkFor(c)}`;
+  return `${base}background:${c}2e;color:var(--tx);border:1px ${b.entry.kind === 'season' ? 'dashed' : 'solid'} ${c}${b.entry.kind === 'plan' && !b.contL ? ';border-left-width:3px' : ''}`;
+}
+
+function calendarView() {
+  const C = S.cal;
+  const lang = currentLang();
+  const today = dayKey(new Date());
+  const sel = parseDay(C.sel);
+  const shown = calShown();
+  const entries = calEntries();
+  const month = C.mode === 'month';
+  const fmt = (d, o) => new Intl.DateTimeFormat(lang, o).format(d);
+
+  let title;
+  if (month) {
+    const t = fmt(new Date(C.year, C.month, 1), { month: 'long', year: 'numeric' });
+    title = t.charAt(0).toUpperCase() + t.slice(1);
+  } else {
+    const ws = weekStart(sel);
+    title = tr('cal.weekOf', { a: fmt(ws, { day: 'numeric', month: 'short' }), b: fmt(addDays(ws, 6), { day: 'numeric', month: 'short' }) });
+  }
+  const head = `<div class="cal-head">
+      <h1>${esc(title)}</h1>
+      <span class="grow"></span>
+      <button class="ibtn sm" data-act="cal-shift" data-v="-1" aria-label="${month ? tr('cal.prev') : tr('cal.prevWeek')}" title="${month ? tr('cal.prev') : tr('cal.prevWeek')}">${icon.back(15)}</button>
+      <button class="btn sm" data-act="cal-today">${tr('cal.today')}</button>
+      <button class="ibtn sm" data-act="cal-shift" data-v="1" aria-label="${month ? tr('cal.next') : tr('cal.nextWeek')}" title="${month ? tr('cal.next') : tr('cal.nextWeek')}"><span style="display:inline-flex;transform:scaleX(-1)">${icon.back(15)}</span></button>
+      <div class="segmented flat" role="group">
+        ${[['agenda', tr('cal.agenda')], ['month', tr('cal.month')]].map(([m, l]) => `<button class="seg${C.mode === m ? ' on' : ''}" data-act="cal-mode" data-v="${m}" aria-pressed="${C.mode === m}">${l}</button>`).join('')}
+      </div>
+    </div>
+    <div class="chips cal-chips" role="group" aria-label="${tr('cal.filters')}">
+      ${CAL_KINDS.map((k) => `<button class="chip cal-chip${shown.has(k) ? ' on' : ''}" data-act="cal-filter" data-v="${k}" aria-pressed="${shown.has(k)}"><span class="cal-sw ${k}"></span>${tr(k === 'air' ? 'cal.fAir' : k === 'plan' ? 'cal.fPlan' : 'cal.fSeason')}</button>`).join('')}
+    </div>`;
+
+  if (!S.status[S.source]) return `${head}<div class="banner"><p>${tr('home.notConnected', { site: SITE[S.source] })}</p><button class="btn pri" data-act="options">${tr('home.connectSite', { site: SITE[S.source] })}</button></div>`;
+  if (C.error) return `${head}<div class="banner err"><p>${esc(C.error)}</p></div>`;
+  if (C.loading && !C.data[S.source]) return `${head}<div class="empty">${tr('cal.loading')}</div>`;
+
+  let body = '';
+  if (month) {
+    const dow = Array.from({ length: 7 }, (_, i) => fmt(addDays(new Date(2024, 0, 1), i), { weekday: 'short' }).replace('.', '').toUpperCase());
+    const weeks = monthWeeks(C.year, C.month).map((ws) => {
+      const { bars, lanes } = layoutWeek(entries, ws);
+      const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i))
+        .map((d) => {
+          const k = dayKey(d);
+          const n = episodesOn(entries, d).length;
+          return `<button class="cal-day${k === C.sel ? ' sel' : ''}${d.getMonth() !== C.month ? ' out' : ''}" data-act="cal-day" data-v="${k}" aria-pressed="${k === C.sel}" aria-label="${esc(fmt(d, { dateStyle: 'full' }))}${n ? ` · ${n} EP` : ''}"><span class="cal-num${k === today ? ' today' : ''}">${d.getDate()}</span>${n ? `<span class="cal-n mono">${n}</span>` : ''}</button>`;
+        })
+        .join('');
+      const barHtml = bars
+        .map((b) => {
+          const e = b.entry;
+          let label = e.kind === 'season' ? `${e.title} · ${approxText(e.approx)}` : e.kind === 'plan' && !b.contL ? `${tr('cal.premiere')} · ${e.title}` : e.title;
+          return `<span class="cal-bar" style="${calBarStyle(b)}" title="${esc(label)}">${esc(label)}</span>`;
+        })
+        .join('');
+      return `<div class="cal-week" style="--lanes:${lanes}"><div class="cal-days">${days}</div><div class="cal-bars">${barHtml}</div></div>`;
+    });
+    const rows = calDayRows(entries, sel);
+    body = `<div class="cal-grid"><div class="cal-dow">${dow.map((d) => `<span>${d}</span>`).join('')}</div>${weeks.join('')}</div>
+      <div class="sec-head"><span class="lbl mono">// ${esc(fmt(sel, { weekday: 'long', day: 'numeric', month: 'long' }).toUpperCase())}</span><span class="rule"></span></div>
+      ${rows.length ? `<div class="cal-list">${rows.map(calRowHtml).join('')}</div>` : `<p class="cal-muted">${tr('cal.noDay')}</p>`}`;
+  } else {
+    const ws = weekStart(sel);
+    const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
+    const strip = days
+      .map((d) => {
+        const k = dayKey(d);
+        const dots = episodesOn(entries, d)
+          .slice(0, 4)
+          .map((h) => `<i style="background:${calColor(h.entry)}"></i>`)
+          .join('');
+        const starts = entries.filter((e) => e.kind !== 'air' && e.start === k).slice(0, 2).map((e) => `<i class="ring" style="border-color:${calColor(e)}"></i>`).join('');
+        return `<button class="cal-pill${k === C.sel ? ' sel' : ''}${k === today ? ' today' : ''}" data-act="cal-day" data-v="${k}" aria-pressed="${k === C.sel}">
+          <span class="mono">${fmt(d, { weekday: 'short' }).replace('.', '').toUpperCase()}</span><b>${d.getDate()}</b><span class="dots">${dots}${starts}</span></button>`;
+      })
+      .join('');
+    const groups = days
+      .map((d) => {
+        const rows = calDayRows(entries, d);
+        if (!rows.length) return '';
+        const k = dayKey(d);
+        const label = `${k === today ? `${tr('cal.today2')} · ` : ''}${fmt(d, { weekday: 'long', day: 'numeric' }).toUpperCase()}`;
+        return `<div class="cal-group${k === C.sel ? ' sel' : ''}" id="cal-${k}"><div class="sec-head"><span class="lbl mono">// ${esc(label)}</span><span class="rule"></span></div><div class="cal-list">${rows.map(calRowHtml).join('')}</div></div>`;
+      })
+      .join('');
+    body = `<div class="cal-strip">${strip}</div>${groups || `<p class="cal-muted">${tr('cal.noWeek')}</p>`}`;
+  }
+
+  const upcoming = entries
+    .filter((e) => e.kind !== 'air' && e.start >= today)
+    .sort((a, b) => a.start.localeCompare(b.start) || a.title.localeCompare(b.title))
+    .slice(0, 12);
+  const up = upcoming
+    .map((e) => {
+      const d = parseDay(e.start);
+      const tag = e.kind === 'season' ? `${approxText(e.approx).toUpperCase()} ~` : e.premiereExact ? tr('cal.exact') : tr('cal.estimated');
+      return `<button class="cal-up" data-act="cal-open" data-id="${e.id}">
+        <span class="cal-dot" style="background:${calColor(e)}"></span>
+        <span class="cal-up-date mono">${d.getDate()} ${fmt(d, { month: 'short' }).replace('.', '').toUpperCase()}${d.getFullYear() !== new Date().getFullYear() ? ` ${String(d.getFullYear()).slice(2)}` : ''}</span>
+        <span class="cal-up-title">${esc(e.title)}</span>
+        <span class="cal-up-tag mono ${e.kind}">${esc(tag)}</span>
+      </button>`;
+    })
+    .join('');
+  return `${head}${body}
+    <div class="sec-head"><span class="lbl mono">// ${tr('cal.upcoming')}</span><span class="rule"></span></div>
+    ${up ? `<div class="cal-ups">${up}</div>` : `<p class="cal-muted">${tr('cal.noUpcoming')}</p>`}
+    <p class="cal-muted small">${tr('cal.localTime')}</p>`;
+}
+
 // --- Eventos -----------------------------------------------------------------------
 
 function goList() {
@@ -804,6 +1025,7 @@ document.addEventListener('click', async (ev) => {
       S.syncing = true;
       renderHeader();
       if (S.status.anilist) send('GET_UNREAD').then((n) => { S.unread = n || 0; renderHeader(); }).catch(() => {});
+      S.cal.data = {}; // el calendario se vuelve a pedir la próxima vez que se abra
       await loadList(true);
       S.syncing = false;
       renderHeader();
@@ -814,6 +1036,7 @@ document.addEventListener('click', async (ev) => {
       renderHeader();
       renderView();
       if (S.view === 'search') runSearch();
+      else if (S.view === 'calendar') loadCalendar();
       else loadList();
       break;
     case 'lstatus':
@@ -889,12 +1112,68 @@ document.addEventListener('click', async (ev) => {
         S.view = 'search';
         S.detail = null;
         render();
+      } else if (S.view === 'detail' && S.detail?.from === 'calendar') {
+        S.view = 'calendar';
+        S.detail = null;
+        render();
+        $('#view').scrollTop = S.cal.scroll || 0;
       } else {
         goList();
       }
       break;
     case 'notifs':
       openNotifs();
+      break;
+    case 'calendar':
+      openCalendar();
+      break;
+    case 'cal-mode':
+      S.cal.mode = v;
+      pref.set('calMode', v);
+      if (v === 'month') {
+        const d = parseDay(S.cal.sel);
+        S.cal.year = d.getFullYear();
+        S.cal.month = d.getMonth();
+      }
+      renderView();
+      break;
+    case 'cal-shift': {
+      const n = Number(v);
+      if (S.cal.mode === 'month') {
+        const d = new Date(S.cal.year, S.cal.month + n, 1);
+        S.cal.year = d.getFullYear();
+        S.cal.month = d.getMonth();
+      } else {
+        S.cal.sel = dayKey(addDays(parseDay(S.cal.sel), 7 * n));
+      }
+      renderView();
+      break;
+    }
+    case 'cal-today': {
+      const t = new Date();
+      S.cal.sel = dayKey(t);
+      S.cal.year = t.getFullYear();
+      S.cal.month = t.getMonth();
+      renderView();
+      break;
+    }
+    case 'cal-day':
+      S.cal.sel = v;
+      renderView();
+      if (S.cal.mode === 'agenda') $(`#cal-${v}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      break;
+    case 'cal-filter': {
+      const set = calShown();
+      if (set.has(v)) set.delete(v);
+      else set.add(v);
+      pref.set('calFilters', CAL_KINDS.filter((k) => set.has(k)).join(','));
+      renderView();
+      break;
+    }
+    case 'cal-open':
+      // El detalle vuelve al calendario con la misma semana/mes y día.
+      S.cal.scroll = $('#view').scrollTop;
+      openDetail(id, 'anime', 'calendar');
       break;
     case 'nfilter':
       S.notifs.filter = v;
